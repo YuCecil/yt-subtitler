@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "YT Subtitler（本機 Whisper 字幕）",
+  "version": "1.0.0",
+  "description": "一鍵把 YouTube 影片轉成字幕並同步顯示（本機 mlx-whisper）",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.youtube.com/*"],
+    "js": ["content.js"],
+    "css": ["content.css"],
+    "run_at": "document_idle"
+  }]
+}

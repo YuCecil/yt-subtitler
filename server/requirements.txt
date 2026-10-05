@@ -1,0 +1,8 @@
+mlx-whisper==0.4.3
+mlx==0.32.3
+yt-dlp[default]==2026.8.19
+opencc-python-reimplemented==0.1.7
+openai==3.24.0
+pydantic==2.13.5
+pypinyin==0.55.0
+huggingface-hub==2.1.1

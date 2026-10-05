@@ -1,0 +1,316 @@
+/* ===== 字幕助手：疊在 YouTube 播放器裡的字幕與控制面板 ===== */
+
+.yts-overlay,
+.yts-panel,
+.yts-btn {
+  --yts-ink: #1b2240;        /* 面板底色：深靛藍，像夜間的筆記本 */
+  --yts-raised: #283057;     /* 控制項 */
+  --yts-raised-hi: #34407a;  /* 控制項 hover */
+  --yts-line: #3a4473;       /* 分隔線、外框 */
+  --yts-text: #eef0fa;
+  --yts-muted: #9aa3c7;
+  --yts-mark: #ffd84d;       /* 螢光筆黃：目前狀態、選取中 */
+  --yts-mark-ink: #2a2100;   /* 黃底上的文字 */
+  --yts-error: #ff8a8a;
+  --yts-font: "PingFang TC", "Noto Sans TC", -apple-system, sans-serif;
+}
+
+/* ---------- 字幕 ---------- */
+.yts-overlay {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 60;
+  width: max-content;
+  max-width: 88%;
+  text-align: center;
+  cursor: grab;
+  user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  line-height: 1.45;
+  font-family: var(--yts-font);
+}
+.yts-overlay.yts-show,
+.yts-overlay.yts-dragging { opacity: 1; pointer-events: auto; }
+.yts-overlay.yts-dragging { cursor: grabbing; }
+.yts-overlay.yts-dragging .yts-text { box-shadow: 0 0 0 2px var(--yts-mark); }
+
+.yts-line { display: block; }
+.yts-line.yts-empty { display: none; }
+.yts-text {
+  display: inline;
+  padding: .12em .5em;
+  color: #fff;
+  font-weight: 500;
+  letter-spacing: .02em;
+  background: rgba(0, 0, 0, .72);
+  border-radius: .25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  white-space: pre-wrap;
+}
+.yts-sub { margin-top: .3em; font-size: .66em; }
+.yts-sub .yts-text { color: #d9dcea; font-weight: 400; letter-spacing: 0; background: rgba(0, 0, 0, .58); }
+
+/* ---------- 控制列按鈕：外圈是進度環 ---------- */
+.ytp-button.yts-btn {
+  position: relative;
+  --pct: 0;
+  font: 600 17px/1 var(--yts-font) !important;
+  color: #fff !important;
+  text-align: center;
+  vertical-align: top;
+}
+.yts-btn::before {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: conic-gradient(var(--yts-mark) calc(var(--pct) * 1%), rgba(255, 255, 255, .18) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  opacity: 0;
+  transition: opacity .2s;
+}
+.yts-btn.yts-busy::before { opacity: 1; }
+.yts-btn.yts-ready { color: var(--yts-mark) !important; }
+
+/* ---------- 面板 ---------- */
+.yts-panel {
+  position: absolute;
+  right: 12px;
+  bottom: 60px;
+  z-index: 70;
+  box-sizing: border-box;
+  width: 288px;
+  max-height: calc(100% - 76px);
+  overflow-y: auto;
+  padding: 14px 16px 12px;
+  color: var(--yts-text);
+  font: 13px/1.5 var(--yts-font);
+  background: rgba(27, 34, 64, .96);
+  border: 1px solid var(--yts-line);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(5, 8, 25, .55);
+  transform-origin: bottom right;
+  animation: yts-open .16s ease-out;
+}
+.yts-panel[hidden] { display: none; }
+.yts-panel [hidden] { display: none !important; }
+@keyframes yts-open { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+
+.yts-panel button {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 8px;
+  color: var(--yts-text);
+  background: var(--yts-raised);
+  font: inherit;
+  cursor: pointer;
+}
+.yts-panel button:hover { background: var(--yts-raised-hi); }
+.yts-panel button:focus-visible,
+.yts-panel input:focus-visible,
+.yts-panel summary:focus-visible {
+  outline: 2px solid var(--yts-mark);
+  outline-offset: 2px;
+}
+
+.yts-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.yts-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .04em; color: var(--yts-text); }
+.yts-panel .yts-close {
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--yts-muted);
+  background: transparent;
+}
+.yts-panel .yts-close:hover { color: var(--yts-text); background: var(--yts-raised); }
+
+/* ---------- 狀態：流程軌道 + 進度條 ---------- */
+.yts-state { margin-bottom: 12px; }
+/* 兩步驟軌道：轉錄 → 校正/翻譯。點的樣子表示狀態 */
+.yts-stages {
+  display: flex;
+  align-items: center;
+  margin: 2px 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.yts-stages li { display: flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--yts-muted); }
+.yts-stages li + li { flex: 1; }
+/* 兩步之間的連線：第一步完成才塗黃 */
+.yts-stages li + li::before {
+  content: "";
+  flex: 1;
+  height: 2px;
+  margin-right: 3px;
+  border-radius: 1px;
+  background: var(--yts-line);
+}
+.yts-stages li[data-stage="asr"][data-state="done"] + li::before { background: var(--yts-mark); }
+.yts-stages i {
+  flex: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--yts-muted);   /* 空心圈：還沒做 */
+}
+.yts-stages li:first-child { margin-right: 8px; }
+.yts-stages [data-state="done"] { color: var(--yts-text); }
+.yts-stages [data-state="done"] i { border-color: var(--yts-mark); background: var(--yts-mark); }
+.yts-stages [data-state="now"] { color: var(--yts-mark); font-weight: 600; }
+.yts-stages [data-state="now"] i {
+  border-color: var(--yts-mark);
+  background: var(--yts-mark);
+  box-shadow: 0 0 0 4px rgba(255, 216, 77, .22);
+  animation: yts-pulse 1.4s ease-in-out infinite;
+}
+.yts-stages [data-state="fail"] { color: var(--yts-error); }
+.yts-stages [data-state="fail"] i { border-color: var(--yts-error); background: var(--yts-error); }
+@keyframes yts-pulse { 50% { box-shadow: 0 0 0 7px rgba(255, 216, 77, 0); } }
+
+.yts-bar { height: 4px; margin-bottom: 8px; overflow: hidden; border-radius: 2px; background: var(--yts-raised); }
+.yts-bar i { display: block; height: 100%; width: 0; background: var(--yts-mark); transition: width .4s ease; }
+
+.yts-status { margin: 0; color: var(--yts-muted); word-break: break-word; }
+.yts-status[data-kind="error"] { color: var(--yts-error); }
+
+/* ---------- 製作區（有字幕後自動收合） ---------- */
+.yts-make { margin: 0 -16px; padding: 0 16px; border-top: 1px solid var(--yts-line); }
+.yts-make summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  color: var(--yts-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.yts-make summary::-webkit-details-marker { display: none; }
+.yts-make summary::after { content: "＋"; font-size: 12px; }
+.yts-make[open] summary::after { content: "－"; }
+.yts-make summary:hover { color: var(--yts-text); }
+.yts-make-body { display: grid; gap: 10px; padding-bottom: 14px; }
+
+.yts-prompt {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--yts-text);
+  font: inherit;
+  background: rgba(10, 14, 34, .5);
+  border: 1px solid var(--yts-line);
+  border-radius: 8px;
+}
+.yts-prompt::placeholder { color: var(--yts-muted); opacity: .8; }
+
+.yts-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.yts-field > span { color: var(--yts-muted); }
+
+/* 分段按鈕 */
+.yts-seg { display: flex; padding: 3px; gap: 2px; border-radius: 9px; background: rgba(10, 14, 34, .5); }
+.yts-panel .yts-seg button { flex: 1; padding: 5px 10px; border-radius: 7px; background: transparent; color: var(--yts-muted); }
+.yts-panel .yts-seg button:hover { color: var(--yts-text); background: transparent; }
+.yts-panel .yts-seg button.yts-on { background: var(--yts-mark); color: var(--yts-mark-ink); font-weight: 600; }
+
+/* 開關 */
+.yts-switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.yts-switch input {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--yts-raised);
+  cursor: pointer;
+  transition: background .15s;
+}
+.yts-switch input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--yts-muted);
+  transition: transform .15s, background .15s;
+}
+.yts-switch input:checked { background: var(--yts-mark); }
+.yts-switch input:checked::after { transform: translateX(12px); background: var(--yts-mark-ink); }
+.yts-switch input:disabled { opacity: .4; cursor: not-allowed; }
+.yts-switch:has(input:disabled) span { opacity: .5; }
+
+/* 下一步：沒字幕時是黃色主按鈕；要做校正/翻譯時是黃框次要按鈕 */
+.yts-panel .yts-next {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px;
+  color: var(--yts-mark);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--yts-mark);
+}
+.yts-panel .yts-next:hover { background: rgba(255, 216, 77, .1); }
+
+.yts-panel .yts-primary {
+  padding: 9px;
+  box-shadow: none;
+  font-weight: 600;
+  color: var(--yts-mark-ink);
+  background: var(--yts-mark);
+}
+.yts-panel .yts-primary:hover { background: #ffe27a; }
+.yts-panel .yts-redo button:disabled { opacity: .45; cursor: default; }
+.yts-redo { display: flex; gap: 6px; }
+.yts-panel .yts-redo button { flex: 1; padding: 6px 4px; }
+
+/* ---------- 顯示區 ---------- */
+.yts-view { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--yts-line); }
+.yts-steppers { display: grid; gap: 6px; }
+.yts-stepper {
+  display: grid;
+  grid-template-columns: 1fr 28px 52px 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 8px;
+  border-radius: 8px;
+  background: rgba(10, 14, 34, .5);
+}
+.yts-stepper > span { color: var(--yts-muted); }
+.yts-stepper b { font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.yts-panel .yts-stepper button { height: 26px; padding: 0; font-size: 15px; line-height: 1; }
+
+.yts-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.yts-panel .yts-links button {
+  padding: 2px 0;
+  color: var(--yts-muted);
+  background: transparent;
+  border-radius: 4px;
+}
+.yts-panel .yts-links button:hover { color: var(--yts-text); background: transparent; text-decoration: underline; text-underline-offset: 3px; }
+.yts-panel .yts-links button:disabled { opacity: .4; cursor: default; text-decoration: none; }
+
+.yts-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.yts-panel .yts-delete { padding: 2px 0; font-size: 12px; color: var(--yts-muted); background: transparent; }
+.yts-panel .yts-delete:hover,
+.yts-panel .yts-delete.yts-armed { color: var(--yts-error); background: transparent; }
+.yts-panel .yts-delete.yts-armed { font-weight: 600; }
+
+.yts-hint { margin: 0; font-size: 11.5px; color: var(--yts-muted); opacity: .75; }
+
+@media (prefers-reduced-motion: reduce) {
+  .yts-panel,
+  .yts-stages [data-state="now"] i { animation: none; }
+  .yts-bar i,
+  .yts-switch input,
+  .yts-switch input::after { transition: none; }
+}

@@ -1,0 +1,11 @@
+# Python 環境
+server/.venv/
+__pycache__/
+
+# 機密：OpenAI API key
+server/.env
+
+# 本機產生的資料
+cache/
+server.log
+.DS_Store

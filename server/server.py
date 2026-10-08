@@ -199,6 +199,8 @@ def is_hallucination(seg, prompt="", lang="zh"):
         return True
     if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -1.0:
         return True
+    if seg.get("avg_logprob", 0) < -1.2:  # 實測：課堂播放的影片雜音約 -3.2，正常講課約 -0.1 ~ -0.3
+        return True
     if seg.get("compression_ratio", 0) > 2.6:
         return True
     if not re.search(r"\w", text):  # 只剩標點
@@ -284,7 +286,7 @@ def transcribe(vid, wav, initial, carry, model, duration, lang="zh"):
         clips = ",".join(f"{a:.2f},{b:.2f}" for a, b in gaps)
         extra = _run_whisper(wav, model, None, "", lang, clip_timestamps=clips)
         added = [s for s in extra
-                 if not is_hallucination(s, initial, lang)
+                 if not is_hallucination(s, initial, lang) and s.get("avg_logprob", 0) > -0.8
                  and any(a - 1 <= s["start"] and s["end"] <= b + 1 for a, b in gaps)]
         print(f"[gaps] {vid} {len(gaps)} 段空白，補回 {len(added)} 句", flush=True)
         raw = sorted(raw + added, key=lambda s: s["start"])
@@ -295,8 +297,57 @@ def transcribe(vid, wav, initial, carry, model, duration, lang="zh"):
     return postprocess(vid, raw, initial, lang)
 
 
+CJK_RE = re.compile(r"[\u3400-\u9fff]")
+
+
+def _runs(items, pred, max_gap):
+    """找出連續（彼此間隔 < max_gap 秒）都符合 pred 的區段，回傳 [(起, 迄)] 的索引範圍。"""
+    runs, start = [], None
+    for i, s in enumerate(items):
+        ok = pred(s) and (start is None or s["start"] - items[i - 1]["end"] < max_gap)
+        if ok and start is None:
+            start = i
+        elif not ok and start is not None:
+            runs.append((start, i))
+            start = None
+            if pred(s):
+                start = i
+    if start is not None:
+        runs.append((start, len(items)))
+    return runs
+
+
+def drop_derailed(raw, lang):
+    """移除解碼失控的區段（課堂中播放影片、雜音、切換畫面時 Whisper 會吐出的碎片）：
+    - 連續 3 句以上、每句只有 1~2 個字的碎片（「那 / 我 / 這邊 / 我 / 這邊」）
+    - 中文影片裡連續 3 句以上的英文句子，且信心偏低或時間長度近乎 0"""
+    if lang != "zh":
+        return raw
+    drop = set()
+    tiny = lambda s: len(re.sub(r"[\W_]", "", s["text"])) <= 2
+    for a, b in _runs(raw, tiny, 3.0):
+        if b - a >= 3:
+            drop.update(range(a, b))
+
+    def foreign(s):
+        t = s["text"].strip()
+        n_cjk = len(CJK_RE.findall(t))
+        very_low = s.get("avg_logprob", 0) < -0.6
+        low = very_low or (s["end"] - s["start"]) < 0.15
+        if n_cjk > 6 or (n_cjk > 2 and not very_low):  # 中文為主的句子不動
+            return False
+        return len(re.findall(r"[A-Za-z]+", t)) >= 2 and low
+    for a, b in _runs(raw, foreign, 5.0):
+        if b - a >= 3:
+            drop.update(range(a, b))
+    if drop:
+        print(f"[derail] 移除 {len(drop)} 句解碼失控的碎片", flush=True)
+    return [s for i, s in enumerate(raw) if i not in drop]
+
+
 def postprocess(vid, raw, initial, lang):
     """Whisper 原始句子 → 字幕：音樂區段合併成「♪ 音樂 ♪」、切成短句、過濾幻覺。"""
+    raw = drop_derailed(raw, lang)
     music = detect_music(raw)
     if any(music):
         print(f"[music] {vid} {sum(music)} 句判定為音樂", flush=True)

@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from openai import OpenAI
 from pydantic import BaseModel
-from pypinyin import lazy_pinyin
+from pypinyin import Style, lazy_pinyin, pinyin
 
 
 def model():
@@ -54,30 +54,68 @@ class Result(BaseModel):
     edits: list[Edit]
 
 
+def _norm(p):
+    p = re.sub(r"^(zh|ch|sh)", lambda m: m.group(1)[0], p.lower())  # 捲舌不分
+    return p.replace("ng", "n")  # 前後鼻音不分
+
+
 def _sound(s):
-    out = []
-    for p in lazy_pinyin(s):
-        p = re.sub(r"^(zh|ch|sh)", lambda m: m.group(1)[0], p.lower())  # 捲舌不分
-        out.append(p.replace("ng", "n"))  # 前後鼻音不分
-    return "".join(out)
+    return "".join(_norm(p) for p in lazy_pinyin(s))
 
 
-def plausible_fix(old, new):
-    """只接受「同音/近音替換」或極小的增刪；擋掉改寫、刪詞、搬字。"""
-    sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
-    for op, a1, a2, b1, b2 in sm.get_opcodes():
-        if op == "equal":
-            continue
-        a, b = old[a1:a2], new[b1:b2]
-        if op == "replace":
-            # 只差標點/空白也算可接受
-            if re.sub(r"[\W_]", "", a) == re.sub(r"[\W_]", "", b):
-                continue
-            if difflib.SequenceMatcher(None, _sound(a), _sound(b)).ratio() < MIN_SOUND_SIM:
-                return False
-        elif len(re.sub(r"[\W_]", "", a + b)) > 1:  # 增刪超過 1 個字
+def _readings(ch):
+    """一個字的所有讀音（破音字如「行」= xing / hang）。"""
+    return {_norm(r) for r in pinyin(ch, style=Style.NORMAL, heteronym=True)[0]}
+
+
+def _sim(x, y):
+    return difflib.SequenceMatcher(None, x, y).ratio()
+
+
+def _cjk_sound_sim(a, b):
+    if len(a) == len(b):  # 逐字比，每個字取最接近的讀音
+        per = [max(_sim(x, y) for x in _readings(ca) for y in _readings(cb)) for ca, cb in zip(a, b)]
+        avg = sum(per) / len(per)
+        # 多字替換至少要有一個字幾乎同音當錨點（遊化→優質 有「遊/優」），
+        # 避免破音字的冷僻讀音把整體分數灌高（差別→需求）
+        return avg if len(per) == 1 or max(per) >= 0.8 or avg >= 0.75 else min(avg, MIN_SOUND_SIM - 0.01)
+    return _sim(_sound(a), _sound(b))
+
+
+# 英數以整個單字為單位，中文以字為單位，避免把 Column 拆成單一字母比對
+TOKEN = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]|\s+|.", re.S)
+CJK = re.compile(r"^[\u3400-\u9fff]+$")
+
+
+def _chunk_ok(a, b):
+    """一處修改是否像「辨識錯誤的修正」：同音/近音替換、英文拼字修正，或極小的增刪。"""
+    ka, kb = re.sub(r"[\W_]", "", a), re.sub(r"[\W_]", "", b)
+    if ka == kb:  # 只差標點/空白
+        return True
+    if not ka or not kb:  # 增刪：最多 1 個字（漏字/多字），擋掉刪詞與跨行搬字
+        return len(ka + kb) <= 1
+    if CJK.match(ka) and CJK.match(kb):
+        # 單字替換門檻放寬：口音或收音差時聲母韻母可能差很多（聖性→線性）
+        return _cjk_sound_sim(ka, kb) >= (0.25 if len(ka) == len(kb) == 1 else MIN_SOUND_SIM)
+    if not re.search(r"[\u3400-\u9fff]", ka + kb):  # 英數：拼字相近，或很短的代號（MXM→MXN、AE→A12）
+        if max(len(ka), len(kb)) > 1.6 * min(len(ka), len(kb)) + 1:  # 長度暴增/暴減：多半是跨行搬字（ind→individual）
             return False
-    return True
+        return _sim(ka.lower(), kb.lower()) >= 0.4 or max(len(ka), len(kb)) <= 3
+    return _sim(_sound(ka), _sound(kb)) >= MIN_SOUND_SIM
+
+
+def merge_fix(old, new):
+    """逐段套用修改：可信的修改採用，不可信的那一段保留原文。回傳 (結果, 被擋的段數)。"""
+    ta, tb = TOKEN.findall(old), TOKEN.findall(new)
+    out, rejected = [], 0
+    for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+        a, b = "".join(ta[a1:a2]), "".join(tb[b1:b2])
+        if op == "equal" or _chunk_ok(a, b):
+            out.append(b)
+        else:
+            out.append(a)
+            rejected += 1
+    return "".join(out), rejected
 
 
 def available():
@@ -120,10 +158,10 @@ def correct_segments(segments, context, on_progress=None):
                     t = e.text.strip()
                     if not (a <= e.i < b) or not t or t == texts[e.i]:
                         continue
-                    if plausible_fix(texts[e.i], t):
-                        fixed[e.i] = t
-                    else:
-                        usage["rejected"].append({"i": e.i, "from": texts[e.i], "to": t})
+                    merged, bad = merge_fix(texts[e.i], t)
+                    fixed[e.i] = merged
+                    if bad:
+                        usage["rejected"].append({"i": e.i, "from": texts[e.i], "to": t, "kept": merged})
                 usage["input_tokens"] += u.input_tokens
                 usage["output_tokens"] += u.output_tokens
             except Exception as e:

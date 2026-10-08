@@ -123,7 +123,17 @@ def build_prompt(info, user_prompt, lang="zh"):
     return (head + (" " if not zh and tail else "") + tail.rstrip(sep))[:max_chars]
 
 
-def download_audio(vid, workdir):
+def audio_duration(path):
+    out = subprocess.run([FFMPEG.replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                          "-of", "default=nw=1:nk=1", path], capture_output=True, text=True)
+    try:
+        return float(out.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def download_audio(vid, workdir, attempts=3):
+    """下載音訊。直播錄影常遇到逾時或 403（下載網址過期），所以失敗或檔案不完整就整個重抓。"""
     def hook(d):
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
@@ -137,10 +147,31 @@ def download_audio(vid, workdir):
         "noprogress": True,
         "progress_hooks": [hook],
         "ffmpeg_location": FFMPEG,
+        "socket_timeout": 60,
+        "retries": 10,
+        "fragment_retries": 10,
+        "overwrites": True,
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)
-        return ydl.prepare_filename(info), info
+    last_err = None
+    for i in range(1, attempts + 1):
+        if i > 1:
+            set_job(vid, stage=f"下載音訊（第 {i} 次重試）", progress=0.0)
+            for f in Path(workdir).glob("audio.*"):
+                f.unlink()
+        try:
+            # 每次都重新解析：403 多半是下載網址過期，重新解析會拿到新網址
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=True)
+                path = ydl.prepare_filename(info)
+            expected, got = info.get("duration") or 0, audio_duration(path)
+            # 下載中斷時檔案可能只有一部分，轉出來的字幕會只剩前段
+            if expected and got < expected * 0.98:
+                raise RuntimeError(f"音訊不完整：只有 {got / 60:.0f} 分鐘，影片有 {expected / 60:.0f} 分鐘")
+            return path, info
+        except Exception as e:
+            last_err = e
+            print(f"[download] {vid} 第 {i} 次失敗：{str(e)[:200]}", flush=True)
+    raise RuntimeError(f"下載失敗（已重試 {attempts} 次）：{str(last_err)[:300]}")
 
 
 def clean_audio(src, workdir):
@@ -153,9 +184,15 @@ def clean_audio(src, workdir):
     return dst
 
 
-def is_hallucination(seg, prompt=""):
+FOREIGN_SCRIPT = re.compile(r"[\u3040-\u30ff\uac00-\ud7af\u1100-\u11ff]")  # 日文假名、韓文
+
+
+def is_hallucination(seg, prompt="", lang="zh"):
     text = seg["text"].strip()
     if not text:
+        return True
+    # 中文/英文課程裡冒出日文假名或韓文，幾乎都是雜音或音樂造成的亂碼
+    if lang not in ("ja", "ko") and FOREIGN_SCRIPT.search(text):
         return True
     # 每段都帶提示詞時，Whisper 偶爾會在靜音處把提示詞念出來
     if len(text) >= 6 and text in prompt:
@@ -228,10 +265,17 @@ def find_gaps(segs, duration, min_gap=5.0):
     return [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a > min_gap]
 
 
+RAW_KEYS = ("start", "end", "text", "words", "avg_logprob", "no_speech_prob", "compression_ratio")
+
+
+def raw_path(vid):
+    return CACHE / f"{vid}.raw.json"
+
+
 def transcribe(vid, wav, initial, carry, model, duration, lang="zh"):
     tmod = sys.modules["mlx_whisper.transcribe"]
     tmod.tqdm = make_progress_tqdm(vid)
-    raw = [s for s in _run_whisper(wav, model, initial, carry, lang) if not is_hallucination(s, initial)]
+    raw = [s for s in _run_whisper(wav, model, initial, carry, lang) if not is_hallucination(s, initial, lang)]
 
     # 補漏：超過 5 秒沒字幕的區間，不帶提示重轉一次；真的安靜就不會有輸出
     gaps = find_gaps(raw, duration) if duration else []
@@ -240,16 +284,74 @@ def transcribe(vid, wav, initial, carry, model, duration, lang="zh"):
         clips = ",".join(f"{a:.2f},{b:.2f}" for a, b in gaps)
         extra = _run_whisper(wav, model, None, "", lang, clip_timestamps=clips)
         added = [s for s in extra
-                 if not is_hallucination(s, initial)
+                 if not is_hallucination(s, initial, lang)
                  and any(a - 1 <= s["start"] and s["end"] <= b + 1 for a, b in gaps)]
         print(f"[gaps] {vid} {len(gaps)} 段空白，補回 {len(added)} 句", flush=True)
         raw = sorted(raw + added, key=lambda s: s["start"])
 
+    # 存下 Whisper 原始輸出（含詞級時間戳與信心），之後調整過濾/音樂規則可直接重算
+    raw_path(vid).write_text(json.dumps({"lang": lang, "initial": initial, "segments": [
+        {k: s[k] for k in RAW_KEYS if k in s} for s in raw]}, ensure_ascii=False, default=float), encoding="utf-8")
+    return postprocess(vid, raw, initial, lang)
+
+
+def postprocess(vid, raw, initial, lang):
+    """Whisper 原始句子 → 字幕：音樂區段合併成「♪ 音樂 ♪」、切成短句、過濾幻覺。"""
+    music = detect_music(raw)
+    if any(music):
+        print(f"[music] {vid} {sum(music)} 句判定為音樂", flush=True)
+
     segs = []
-    for s in raw:
+    for s, is_music in zip(raw, music):
+        if is_music:
+            # 連續的音樂段合併成一條「♪ 音樂 ♪」，取代聽不清楚的歌詞亂碼
+            if segs and segs[-1].get("music") and s["start"] - segs[-1]["end"] < MUSIC_MERGE_GAP:
+                segs[-1]["end"] = round(s["end"], 2)
+            else:
+                segs.append({"start": round(s["start"], 2), "end": round(s["end"], 2), "text": "♪ 音樂 ♪", "music": True})
+            continue
         # 切句後再過濾一次：幻覺句可能黏在正常句子後面，整段太長時第一次沒被濾掉
-        segs.extend(x for x in split_segment(s, lang) if not is_hallucination(x, initial))
+        segs.extend(x for x in split_segment(s, lang) if not is_hallucination(x, initial, lang))
     return segs
+
+
+# 音樂判定：Whisper 辨識歌曲時信心明顯偏低。實測（TAICA 直播課）：
+#   講課 avg_logprob 中位數約 -0.17、單句最低約 -0.31；歌曲中位數約 -0.70。
+# 用 60 秒視窗中位數判斷區段，避免講課中偶爾一句聽不清楚就被當成音樂。
+MUSIC_WINDOW = 60.0
+MUSIC_WINDOW_LOGPROB = -0.45
+MUSIC_SEG_LOGPROB = -0.35
+MUSIC_MERGE_GAP = 60.0
+MUSIC_MIN_SPAN = 90.0  # 實測：誤判的講課片段都在 50 秒以內，真的歌曲是連續數分鐘
+
+
+def detect_music(raw):
+    mids = [(s["start"] + s["end"]) / 2 for s in raw]
+    out = []
+    for i, s in enumerate(raw):
+        lp = s.get("avg_logprob")
+        if lp is None or lp >= MUSIC_SEG_LOGPROB:
+            out.append(False)
+            continue
+        near = sorted(r.get("avg_logprob", 0) for r, m in zip(raw, mids) if abs(m - mids[i]) <= MUSIC_WINDOW / 2)
+        out.append(near[len(near) // 2] < MUSIC_WINDOW_LOGPROB)
+
+    # 把相鄰的低信心句子連成區段，只有連續夠長才判定為音樂；
+    # 區段內信心較高的零星句子（歌詞偶爾聽得清楚）也一併算進音樂
+    # 判斷看「低信心句子實際加總的時長」，不看區段頭尾距離：
+    # 兩段 30 秒的含糊講話中間隔著正常講課，頭尾距離會超過 90 秒，但不是音樂
+    spans, cur = [], None
+    for s, flag in zip(raw, out):
+        if not flag:
+            continue
+        if cur and s["start"] - cur[1] < MUSIC_MERGE_GAP:
+            cur[1] = s["end"]
+            cur[2] += s["end"] - s["start"]
+        else:
+            cur = [s["start"], s["end"], s["end"] - s["start"]]
+            spans.append(cur)
+    spans = [sp for sp in spans if sp[2] >= MUSIC_MIN_SPAN]
+    return [any(a <= m <= b for a, b, _ in spans) for m in mids]
 
 
 PUNCT = "，。！？、；：,.!?;:"
@@ -514,6 +616,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": "這部影片正在處理中，完成後才能刪除"})
             jobs.pop(vid, None)
         subs_path(vid).unlink(missing_ok=True)
+        raw_path(vid).unlink(missing_ok=True)
         print(f"[delete] {vid}", flush=True)
         self._send(200, {"state": "none"})
 

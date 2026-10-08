@@ -54,6 +54,12 @@ def build_cues(segments):
     """把字幕行合併成完整句。句尾標點即斷；太長則在逗號處斷，再不行就強制斷。"""
     cues, cur = [], None
     for s in segments:
+        if s.get("music"):  # 「♪ 音樂 ♪」自成一句，不併進前後的講話
+            if cur:
+                cues.append(cur)
+                cur = None
+            cues.append({"start": s["start"], "end": s["end"], "src": s["text"], "music": True})
+            continue
         if cur is None:
             cur = {"start": s["start"], "end": s["end"], "src": s["text"].strip()}
         else:
@@ -71,7 +77,7 @@ def build_cues(segments):
     # 被強制斷開後只剩一兩個字的尾巴（例如 "school."），併回前一句
     merged = []
     for c in cues:
-        if (merged and len(c["src"].split()) <= 2 and c["start"] - merged[-1]["end"] < 1.0
+        if (merged and not c.get("music") and not merged[-1].get("music") and len(c["src"].split()) <= 2 and c["start"] - merged[-1]["end"] < 1.0
                 and not re.search(r"[.?!]$", merged[-1]["src"])):
             merged[-1]["end"] = c["end"]
             merged[-1]["src"] += " " + c["src"]

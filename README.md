@@ -5,6 +5,7 @@
 - 本機 Whisper（mlx-whisper，Apple Silicon）轉錄，影片不上傳
 - 中文影片：OpenAI 依上下文校正同音錯字（拼音防護擋掉亂改）
 - 外語影片：OpenAI 翻成自然的台灣繁體中文，可切換中文／原文／雙語
+- 課堂中播放的音樂自動標成「♪ 音樂 ♪」，不顯示聽不清楚的歌詞亂碼
 - 字幕可拖曳、調字級、調時間偏移、下載 SRT、刪除
 
 ## 架構
@@ -57,4 +58,4 @@ Chrome：`chrome://extensions` → 開啟開發人員模式 → 載入未封裝�
 - `server/correct.py`：中文校正（只回傳修改行 + 拼音相似度防護）
 - `server/translate.py`：合併成完整句後翻譯，再依字數切成短行分配時間
 - `extension/content.js`、`content.css`：播放器上的字幕與面板
-- `cache/`：轉好的字幕（不進版控）
+- `cache/`：轉好的字幕 `<id>.json` 與 Whisper 原始結果 `<id>.raw.json`（調整過濾規則時可重算，不必重轉；不進版控）

@@ -1,61 +1,115 @@
-# YT Subtitler（字幕助手）
+# 字幕助手 YT Subtitler
 
-給沒有字幕、收音又不好的 YouTube 課程影片自動產生字幕，直接疊在 YouTube 播放器上，跟著播放速度與進度同步。
+幫**沒有字幕、收音又不好**的 YouTube 課程影片產生字幕，直接疊在 YouTube 播放器上，跟著播放速度、拖曳、全螢幕同步。
 
-- 本機 Whisper（mlx-whisper，Apple Silicon）轉錄，影片不上傳
-- 中文影片：OpenAI 依上下文校正同音錯字（拼音防護擋掉亂改）
-- 外語影片：OpenAI 翻成自然的台灣繁體中文，可切換中文／原文／雙語
-- 課堂中播放的音樂自動標成「♪ 音樂 ♪」，不顯示聽不清楚的歌詞亂碼
-- 字幕可拖曳、調字級、調時間偏移、下載 SRT、刪除
+- **本機轉錄**：用 Mac 的 GPU 跑 Whisper（mlx-whisper），影片不會上傳到任何地方
+- **中文影片**：OpenAI 依上下文校正同音錯字（例如「聖性代數 → 線性代數」），有拼音防護擋掉亂改，原稿隨時可以對照
+- **外語影片**：自動偵測語言（約 100 種），翻成自然的台灣繁體中文；可切換中文／原文／雙語
+- **聽不清楚的部分**：課堂播放的音樂標成「♪ 音樂 ♪」，雜音產生的亂碼自動過濾
+- **字幕管理**：拖曳位置、調字級、調時間偏移、Option+S 開關、下載 SRT 或逐字稿、刪除
 
-## 架構
+## 系統需求
 
-```
-YouTube 頁面（Chrome 擴充 extension/）
-   │  按「產生字幕」
-   ▼
-本機伺服器 127.0.0.1:8765（server/）
-   yt-dlp 下載音訊 → ffmpeg 降噪 → mlx-whisper 轉錄
-   → OpenAI 校正（中文）或翻譯（外語）→ cache/<videoId>.json
-```
+- Apple Silicon（M1 以後）的 Mac
+- Google Chrome
+- [Homebrew](https://brew.sh)
+- 選用：OpenAI API key（AI 校正與翻譯需要；不設定也能產生字幕）
 
 ## 安裝
 
-需要 macOS（Apple Silicon）、Homebrew、uv。
-
 ```sh
-brew install ffmpeg deno
-cd server
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-cp .env.example .env   # 填入 OPENAI_API_KEY（不填也能用，只是沒有校正/翻譯）
+git clone <這個 repo> ~/yt-subtitler   # 或直接把資料夾複製到 ~/yt-subtitler
+cd ~/yt-subtitler
+./install.sh
 ```
 
-Chrome：`chrome://extensions` → 開啟開發人員模式 → 載入未封裝項目 → 選 `extension/`。
+安裝程式會自動安裝 ffmpeg、deno、uv 與 Python 套件，詢問 API key，並可設定開機自動啟動伺服器。可以重複執行。
+
+最後在 Chrome 載入擴充功能：
+
+1. 網址列打開 `chrome://extensions`
+2. 右上角開啟「開發人員模式」
+3. 按「載入未封裝項目」，選 `~/yt-subtitler/extension`
 
 ## 使用
 
+1. 打開 YouTube 影片，點播放器右下角的「**字**」
+2. 按「**產生字幕**」。一小時的課大約 5 分鐘轉完（M4），關掉面板或切到別的分頁都會繼續
+3. 轉好的字幕會存起來，下次打開同一部影片直接載入
+
+點 Chrome 工具列上的擴充功能圖示，可以看到伺服器狀態、處理進度和所有轉好的影片。
+
+**提高辨識率**：在「製作設定」填課程術語或人名（例如「梯度下降, Transformer, 李宏毅」）。影片標題和說明會自動帶入。
+
+**按鈕說明**
+
+| 按鈕 | 作用 | 耗時 |
+|---|---|---|
+| 重新整理 | 用保存的辨識結果套用最新的過濾規則（不重轉） | 幾秒 |
+| 重新轉錄 | 重新下載並轉錄整部影片 | 跟第一次一樣 |
+| 重新校正／重新翻譯 | 只重跑 AI 步驟 | 數十秒 |
+
+## 管理伺服器
+
 ```sh
-./start.sh
+./ytsub status          # 狀態、進行中的工作
+./ytsub start | stop | restart
+./ytsub logs            # 即時日誌
+./ytsub service on|off  # 開機自動啟動
+./ytsub test            # 跑自動化測試
 ```
 
-第一次轉錄會自動下載 Whisper 模型（turbo 約 1.5GB）。打開 YouTube 影片，點播放器右下角的「字」。
+有影片正在轉錄時，`stop` 和 `restart` 會拒絕執行，避免中斷；加 `--force` 可以強制。
 
 ## 設定（server/.env）
 
 | 變數 | 用途 | 預設 |
 |---|---|---|
-| `OPENAI_API_KEY` | 校正與翻譯 | — |
+| `OPENAI_API_KEY` | AI 校正與翻譯 | — |
 | `OPENAI_MODEL` | 中文校正模型 | `gpt-6-luna` |
-| `OPENAI_REASONING` | 校正推理量 | `medium` |
+| `OPENAI_REASONING` | 校正推理量（low / medium / high） | `medium` |
 | `OPENAI_TRANSLATE_MODEL` | 翻譯模型 | 同 `OPENAI_MODEL` |
 | `OPENAI_TRANSLATE_REASONING` | 翻譯推理量 | `low` |
-| `YTS_MODEL` | 快速模式的 Whisper 模型 | `mlx-community/whisper-large-v3-turbo` |
+| `YTS_MODEL` | Whisper 模型 | `mlx-community/whisper-large-v3-turbo` |
 
-## 檔案
+改完 `./ytsub restart` 生效。費用參考（gpt-6-luna）：一小時的課校正約 NT$0.5、翻譯約 NT$0.5。
 
-- `server/server.py`：下載、降噪、語言偵測、轉錄、補漏段、幻覺過濾、HTTP API
-- `server/correct.py`：中文校正（只回傳修改行 + 拼音相似度防護）
-- `server/translate.py`：合併成完整句後翻譯，再依字數切成短行分配時間
-- `extension/content.js`、`content.css`：播放器上的字幕與面板
-- `cache/`：轉好的字幕 `<id>.json` 與 Whisper 原始結果 `<id>.raw.json`（調整過濾規則時可重算，不必重轉；不進版控）
+## 常見問題
+
+| 狀況 | 處理 |
+|---|---|
+| 面板顯示「連不到本機伺服器」 | `./ytsub start`；常常忘記就 `./ytsub service on` |
+| 移動過資料夾後擴充功能載入失敗 | 到 `chrome://extensions` 移除後重新「載入未封裝項目」，並重跑 `./install.sh` |
+| 某段字幕怪怪的 | 先按「重新整理」；還是不對就記下時間點回報 |
+| 轉錄時電腦很燙 | 正常，GPU 滿載；轉完就會降溫。一次只會轉一部，其他排隊 |
+| 私人／會員限定／直播中的影片 | 無法下載，面板會顯示原因 |
+
+## 架構
+
+```
+YouTube 頁面（extension/）
+   │  按「產生字幕」
+   ▼
+本機伺服器 127.0.0.1:8765（server/）
+   yt-dlp 下載音訊 → ffmpeg 降噪 → 偵測語言 → mlx-whisper 轉錄（+ 補空白段）
+   → 過濾幻覺／音樂／雜音碎片 → 切成字幕短句
+   → OpenAI 校正（中文）或翻譯（外語）
+   → cache/<id>.json（字幕）＋ cache/<id>.raw.json（原始辨識結果，重新整理用）
+```
+
+| 檔案 | 內容 |
+|---|---|
+| `server/server.py` | HTTP API |
+| `server/jobs.py` | 工作排程、取消、字幕檔讀寫 |
+| `server/media.py` | 下載與降噪 |
+| `server/asr.py` | Whisper 轉錄、語言偵測、補空白段 |
+| `server/postprocess.py` | 幻覺過濾、音樂偵測、斷句（純邏輯，有測試） |
+| `server/languages.py` | 各語言的提示詞、斷句、幻覺句 |
+| `server/correct.py` / `translate.py` | AI 校正／翻譯 |
+| `extension/content.js` | 播放器上的面板與字幕 |
+| `extension/popup.*` | 工具列彈出視窗 |
+| `tests/` | 回歸測試（`./ytsub test`） |
+
+## 注意
+
+這個工具會用 yt-dlp 下載 YouTube 音訊，這不符合 YouTube 的服務條款。請只用在個人學習，不要散布轉出來的字幕或音訊。

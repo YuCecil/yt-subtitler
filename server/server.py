@@ -91,6 +91,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, "這部影片還沒有字幕")
             if srt:
                 return self._send(200, to_srt(data["segments"]), "text/plain; charset=utf-8")
+            data["hasRaw"] = jobs.raw_path(vid).exists()  # 有原始結果才能「重新整理字幕」
             return self._send(200, data)
         self._error(404, "not found")
 

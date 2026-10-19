@@ -66,6 +66,7 @@
         <div class="yts-bar" hidden><i></i></div>
         <p class="yts-status">檢查中…</p>
         <button class="yts-next" data-act="next" hidden></button>
+        <button class="yts-cancel" data-act="cancel" hidden>取消</button>
       </div>
 
       <details class="yts-make">
@@ -75,14 +76,15 @@
           <div class="yts-field">
             <span>影片語言</span>
             <div class="yts-seg">
-              <button data-lang="auto">自動</button><button data-lang="zh">中文</button><button data-lang="en">英文</button>
+              <button data-lang="auto" title="自動偵測（支援約 100 種語言）">自動</button><button data-lang="zh">中</button><button data-lang="en">英</button><button data-lang="ja">日</button><button data-lang="ko">韓</button>
             </div>
           </div>
           <label class="yts-switch"><input type="checkbox" class="yts-correct"><span>中文影片用 AI 校正錯字</span></label>
           <label class="yts-switch"><input type="checkbox" class="yts-translate"><span>外語影片用 AI 翻成中文</span></label>
           <label class="yts-switch"><input type="checkbox" class="yts-accurate"><span>高準確度模型（慢 3–4 倍）</span></label>
           <div class="yts-redo">
-            <button data-act="regen">重新轉錄</button>
+            <button data-act="reprocess" class="yts-reprocess" title="用保存的辨識結果套用最新的過濾規則，幾秒鐘完成、不用重轉">重新整理</button>
+            <button data-act="regen" title="重新下載並轉錄整部影片">重新轉錄</button>
             <button data-act="correct" class="yts-zh-only">重新校正</button>
             <button data-act="translate" class="yts-foreign-only">重新翻譯</button>
           </div>
@@ -106,9 +108,10 @@
           <button data-act="raw" class="yts-rawbtn yts-zh-only">看原稿</button>
           <button data-act="resetpos">重設位置</button>
           <button data-act="srt">下載 SRT</button>
+          <button data-act="txt">下載逐字稿</button>
         </div>
         <div class="yts-foot">
-          <p class="yts-hint">直接拖曳字幕可以移動位置</p>
+          <p class="yts-hint">拖曳字幕可移動．Option+S 開關字幕</p>
           <button data-act="delete" class="yts-delete">刪除字幕</button>
         </div>
       </section>`;
@@ -212,9 +215,12 @@
       case "close": panel.hidden = true; return;
       case "next": return runNext();
       case "delete": return deleteSubs(e.target);
-      case "regen": panel.hidden = true; return startJob(true);
-      case "correct": panel.hidden = true; return startPost("/correct");
-      case "translate": panel.hidden = true; return startPost("/translate");
+      case "regen": return startJob(true);
+      case "correct": return startPost("/correct", true);
+      case "translate": return startPost("/translate", true);
+      case "reprocess": return startPost("/reprocess", false);
+      case "cancel": return cancelJob();
+      case "txt": return downloadTxt();
       case "raw": showRaw = !showRaw; return useSegments();
       case "toggle": prefs.visible = !prefs.visible; break;
       case "font-": prefs.fontSize = Math.max(12, prefs.fontSize - 2); break;
@@ -271,6 +277,7 @@
     if (message) ({ text, kind } = message);
     else if (st.running) text = `${job.stage} ${pct}%`;
     else if (job?.state === "error") { text = job.error; kind = "error"; }
+    else if (job?.state === "cancelled" && !st.d) text = "已取消";
     else if (st.d) text = summaryText(st.d);
     else if (job) text = "這部影片還沒有字幕";
     else text = "檢查中…";
@@ -281,7 +288,7 @@
     let next = null;
     if (!st.running && job) {
       if (!st.d) next = { text: st.asr === "fail" ? "重新產生字幕" : "產生字幕", primary: true };
-      else if (st.aiState !== "done" && openaiReady) {
+      else if (st.aiState !== "done" && openaiReady && st.d.segments.length) {
         next = { text: (st.aiState === "fail" ? "重試" : "開始") + st.ai, primary: false };
       }
     }
@@ -291,6 +298,8 @@
       nextEl.classList.toggle("yts-primary", next.primary);
     }
 
+    panel.querySelector(".yts-cancel").hidden = !st.running || job.stage === "取消中";
+    panel.querySelector(".yts-reprocess").hidden = !st.d?.hasRaw;
     if (st.running) panel.querySelector(".yts-make").open = false;  // 製作中：收起設定，專心看進度
     panel.querySelectorAll(".yts-redo button").forEach((b) => { b.disabled = st.running; });
 
@@ -300,9 +309,17 @@
     btn.title = "字幕助手：" + text;
   }
 
+  const langNames = (() => {
+    try { return new Intl.DisplayNames(["zh-TW"], { type: "language" }); } catch { return null; }
+  })();
+  function langName(code) {
+    if (code === "zh") return "中文";
+    try { return langNames?.of(code) || code; } catch { return code; }
+  }
+
   function summaryText(d) {
-    const lang = { zh: "中文", en: "英文" }[d.language || "zh"] || d.language;
-    let text = `${lang}，${d.segments.length} 句`;
+    if (!d.segments.length) return "沒有偵測到可以辨識的講話（可能整段都是音樂或靜音）";
+    let text = `${langName(d.language || "zh")}，${d.segments.length} 句`;
     if (d.rawSegments) text += showRaw ? "，正在看校正前的原稿" : `，AI 改了 ${d.corrected.changed} 句`;
     if (d.translation) text += `，翻成 ${d.translation.cues.length} 句中文`;
     if (d.quality === "accurate") text += "，高準確度模型";
@@ -312,7 +329,7 @@
   function runNext() {
     const st = stageInfo();
     if (!st.d) return startJob(st.asr === "fail");
-    return startPost(st.lang === "zh" ? "/correct" : "/translate");
+    return startPost(st.lang === "zh" ? "/correct" : "/translate", true);
   }
 
   async function deleteSubs(el) {
@@ -372,16 +389,25 @@
     handleJobState(res.data);
   }
 
-  async function startPost(path) {
+  async function startPost(path, needsAI) {
     if (!videoId) return;
-    if (!openaiReady) return showMsg("還沒設定 OpenAI API key，請填在 server/.env");
+    if (needsAI && !openaiReady) return showMsg("還沒設定 OpenAI API key，請填在 ~/yt-subtitler/server/.env");
     const res = await api(path, "POST", { videoId });
     if (!res.ok) return showMsg(res.data?.error || serverDownMsg(res));
     handleJobState(res.data);
   }
 
+  async function cancelJob() {
+    const res = await api(`/jobs/${videoId}/cancel`, "POST", {});
+    if (!res.ok) return showMsg(serverDownMsg(res));
+    if (job) job.stage = "取消中";
+    render();
+  }
+
   function serverDownMsg(res) {
-    return res.status === 0 ? "連不到本機伺服器。請在終端機執行 ~/yt-subtitler/start.sh" : "錯誤：" + (res.data?.error || res.error);
+    return res.status === 0
+      ? "連不到本機伺服器。請在終端機執行 ~/yt-subtitler/ytsub start"
+      : res.data?.error || res.error || "發生錯誤";
   }
 
   function handleJobState(j) {
@@ -389,7 +415,7 @@
     job = j;
     message = null;
     if (j.state === "done") return loadSubs();
-    if (j.state === "error") return loadSubs();  // 校正/翻譯失敗時原稿已存好，照樣載入
+    if (j.state === "error" || j.state === "cancelled") return loadSubs();  // 失敗或取消時，已存好的字幕照樣載入
     render();
     if (j.state === "running") {
       const vid = videoId;
@@ -477,10 +503,32 @@
       return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
     };
     const srt = items.map((s, i) => `${i + 1}\n${t(s.start)} --> ${t(s.end)}\n${s.text}\n`).join("\n");
+    saveFile(srt, `${document.title.replace(/ - YouTube$/, "") || videoId}.srt`);
+  }
+
+  function downloadTxt() {
+    // 逐字稿：每分鐘一段、段首標時間，方便做筆記或丟給 AI 摘要
+    const segs = subsData?.translation && prefs.mode !== "src" ? subsData.translation.cues : subsData?.segments;
+    if (!segs?.length) return showMsg("還沒有字幕可以下載");
+    const spaced = !["zh", "ja", "th"].includes(subsData.language || "zh") || segs === subsData.translation?.cues;
+    const hms = (t) => [Math.floor(t / 3600), Math.floor(t / 60) % 60, Math.floor(t % 60)]
+      .map((n, i) => (i ? String(n).padStart(2, "0") : n)).join(":");
+    const paras = [];
+    for (const s of segs) {
+      const last = paras[paras.length - 1];
+      if (!last || s.start - last.start >= 60) paras.push({ start: s.start, texts: [s.text] });
+      else last.texts.push(s.text);
+    }
+    const sep = segs === subsData.translation?.cues ? "，" : spaced ? " " : "";
+    const body = paras.map((p) => `[${hms(p.start)}] ${p.texts.join(sep)}`).join("\n\n");
+    const title = document.title.replace(/ - YouTube$/, "");
+    saveFile(`${title}\nhttps://www.youtube.com/watch?v=${videoId}\n\n${body}\n`, `${title || videoId}.txt`);
+  }
+
+  function saveFile(text, name) {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([srt], { type: "text/plain" }));
-    const title = document.title.replace(/ - YouTube$/, "").replace(/[\\/:*?"<>|]/g, "_");
-    a.download = `${title || videoId}.srt`;
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+    a.download = name.replace(/[\\/:*?"<>|]/g, "_");
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -500,7 +548,13 @@
   function tick() {
     requestAnimationFrame(tick);
     if (!overlay) return;
-    const video = document.querySelector("#movie_player video");
+    const player = overlay.parentElement;
+    if (player?.classList.contains("ad-showing")) {
+      overlay.classList.remove("yts-show");
+      resetTracks();
+      return;
+    }
+    const video = player?.querySelector("video");
     const t = video ? video.currentTime + prefs.offset : -1;
     let any = false;
     for (const tr of [tracks.main, tracks.sub]) {
@@ -519,6 +573,17 @@
     prefs = { ...DEFAULT_PREFS, ...(r.prefs || {}) };
     applyPrefs();
   });
+  document.addEventListener("keydown", (e) => {
+    // Option+S（Windows 為 Alt+S）開關字幕；在輸入框打字時不觸發
+    if (!e.altKey || e.code !== "KeyS" || e.metaKey || e.ctrlKey) return;
+    const el = e.target;
+    if (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+    if (!overlay) return;
+    e.preventDefault();
+    prefs.visible = !prefs.visible;
+    applyPrefs();
+    savePrefs();
+  }, true);
   document.addEventListener("yt-navigate-finish", checkVideo);
   checkVideo();
   requestAnimationFrame(tick);

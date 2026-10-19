@@ -1,0 +1,45 @@
+:root {
+  --ink: #1b2240; --raised: #283057; --line: #3a4473;
+  --text: #eef0fa; --muted: #9aa3c7; --mark: #ffd84d; --error: #ff8a8a;
+}
+* { box-sizing: border-box; }
+body {
+  width: 340px;
+  margin: 0;
+  padding: 14px 16px 12px;
+  color: var(--text);
+  background: var(--ink);
+  font: 13px/1.5 "PingFang TC", "Noto Sans TC", -apple-system, sans-serif;
+}
+header { display: flex; align-items: center; gap: 8px; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .04em; }
+h2 { margin: 14px 0 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.dot.on { background: var(--mark); }
+.dot.off { background: var(--error); }
+.server { margin: 4px 0 0; color: var(--muted); }
+.server.off { color: var(--error); }
+.server code { padding: 1px 5px; border-radius: 4px; background: var(--raised); color: var(--text); font-size: 12px; }
+
+#busy { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--raised); }
+.job-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.job-stage { color: var(--mark); font-size: 12px; }
+.bar { height: 4px; margin-top: 6px; border-radius: 2px; background: rgba(10, 14, 34, .5); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--mark); }
+
+ul { margin: 0; padding: 0; list-style: none; max-height: 340px; overflow-y: auto; }
+li { border-top: 1px solid var(--line); }
+li:first-child { border-top: 0; }
+li a {
+  display: block;
+  padding: 8px 2px;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 6px;
+}
+li a:hover { background: var(--raised); }
+li a:focus-visible { outline: 2px solid var(--mark); outline-offset: -2px; }
+.title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.meta { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: rgba(255, 216, 77, .14); color: var(--mark); font-size: 11px; }
+.empty { color: var(--muted); }

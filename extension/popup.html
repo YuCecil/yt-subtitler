@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>字幕助手</h1>
+    <span class="dot" id="dot" title="伺服器狀態"></span>
+  </header>
+  <p class="server" id="server">檢查伺服器中…</p>
+  <section id="busy" hidden></section>
+  <section>
+    <h2>已轉好的影片</h2>
+    <ul id="list"></ul>
+    <p class="empty" id="empty" hidden>還沒有影片。打開 YouTube 影片，點播放器右下角的「字」開始。</p>
+  </section>
+  <script src="popup.js"></script>
+</body>
+</html>

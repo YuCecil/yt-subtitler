@@ -314,3 +314,16 @@
   .yts-switch input,
   .yts-switch input::after { transition: none; }
 }
+
+/* 取消：進行中時在狀態下方的文字按鈕 */
+.yts-panel .yts-cancel {
+  margin-top: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--yts-muted);
+  background: transparent;
+}
+.yts-panel .yts-cancel:hover { color: var(--yts-error); background: transparent; }
+.yts-panel .yts-seg button { padding: 5px 8px; }
+.yts-panel .yts-seg button { white-space: nowrap; }
+.yts-field .yts-seg button { padding: 5px 7px; }

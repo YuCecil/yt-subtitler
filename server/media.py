@@ -5,7 +5,7 @@ from pathlib import Path
 import yt_dlp
 
 from config import AUDIO_FILTER, FFMPEG, FFPROBE, MAX_DURATION_HOURS
-from errors import Cancelled, UserError
+from errors import Cancelled, DownloadFailed, UserError
 
 
 def watch_url(vid):
@@ -108,7 +108,7 @@ def download_audio(vid, workdir, on_progress=None, on_retry=None, check_cancel=l
             check_cancel()
             last_err = e
         print(f"[download] {vid} 第 {i} 次失敗：{str(last_err)[:200]}", flush=True)
-    raise UserError(f"下載失敗（已重試 {attempts} 次）：{friendly_error(last_err)}")
+    raise DownloadFailed(f"下載失敗（已重試 {attempts} 次）：{friendly_error(last_err)}")
 
 
 def clean_audio(src, workdir):

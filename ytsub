@@ -1,6 +1,6 @@
 #!/bin/zsh
 # YT Subtitler 管理工具
-#   ./ytsub start | stop | restart | status | logs | service on|off | test
+#   ./ytsub start | stop | restart | status | logs | update | service on|off | test
 # stop / restart 遇到正在轉錄的影片會拒絕（加 --force 強制）。
 set -u
 ROOT=${0:A:h}
@@ -104,6 +104,11 @@ case ${1:-status} in
     service_installed && echo "開機自動啟動：開啟" || echo "開機自動啟動：關閉（./ytsub service on 開啟）"
     ;;
   logs)    tail -n 50 -f $LOG ;;
+  update)
+    echo "更新 yt-dlp（YouTube 改版造成下載失敗時用）…"
+    (cd $ROOT/server && $PY updater.py) || exit 1
+    if up; then guard_busy ${2:-}; do_stop; do_start; fi
+    ;;
   service)
     case ${2:-} in
       on)
@@ -124,7 +129,7 @@ case ${1:-status} in
     ;;
   test)    cd $ROOT && $PY -m pytest tests -q ;;
   *)
-    echo "用法：./ytsub start | stop | restart | status | logs | service on|off | test"
+    echo "用法：./ytsub start | stop | restart | status | logs | update | service on|off | test"
     echo "  stop / restart 在有影片處理中時會拒絕，加 --force 強制"
     ;;
 esac

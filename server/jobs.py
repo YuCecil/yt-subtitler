@@ -4,6 +4,8 @@
 同一時間只有一部影片在用 GPU，其他的排隊。
 """
 import json
+import os
+import sys
 import tempfile
 import threading
 import time
@@ -15,8 +17,9 @@ import languages
 import media
 import prompts
 import translate
-from config import CACHE, MODELS
-from errors import Cancelled, UserError
+import updater
+from config import CACHE, MODELS, SERVER_DIR
+from errors import Cancelled, DownloadFailed, UserError
 from postprocess import postprocess
 
 RAW_KEYS = ("start", "end", "text", "words", "avg_logprob", "no_speech_prob", "compression_ratio")
@@ -168,9 +171,12 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
     log = _logger(vid)
     with tempfile.TemporaryDirectory() as tmp:
         _set(vid, stage="下載音訊", progress=0.0)
-        src, info = media.download_audio(
-            vid, tmp, on_progress=_progress(vid), check_cancel=lambda: _check_cancel(vid),
-            on_retry=lambda i: _set(vid, stage=f"下載音訊（第 {i} 次重試）", progress=0.0))
+        try:
+            src, info = media.download_audio(
+                vid, tmp, on_progress=_progress(vid), check_cancel=lambda: _check_cancel(vid),
+                on_retry=lambda i: _set(vid, stage=f"下載音訊（第 {i} 次重試）", progress=0.0))
+        except DownloadFailed as e:
+            _try_update_ytdlp(vid, e)
         _check_cancel(vid)
         _set(vid, stage="降噪處理", progress=0.0)
         wav = media.clean_audio(src, tmp)
@@ -253,6 +259,43 @@ def _translate(vid, data):
           f"out={usage['output_tokens']} missing={usage['missing']} failed_batches={usage['failed_batches']}",
           flush=True)
     return data
+
+
+# ---------- yt-dlp 自動更新 ----------
+
+def _try_update_ytdlp(vid, err):
+    """下載一直失敗時，多半是 YouTube 改版、yt-dlp 跟不上。更新到新版就重啟伺服器載入。"""
+    _set(vid, stage="下載失敗，正在更新下載工具", progress=0.0)
+    try:
+        old, new = updater.update()
+    except Exception as e:
+        raise UserError(f"{err}（自動更新下載工具也失敗：{str(e)[:120]}）") from err
+    print(f"[update] yt-dlp {old} → {new}", flush=True)
+    if new == old:
+        raise UserError(f"{err}（下載工具已是最新版，可能是 YouTube 暫時性的問題，稍後再試）") from err
+    restart_when_idle()
+    raise UserError(f"下載工具已自動從 {old} 更新到 {new}，伺服器正在重新啟動。約 15 秒後再按一次「產生字幕」") from err
+
+
+_restarting = threading.Event()
+
+
+def restart_when_idle(delay=8):
+    """等所有工作結束後，原地重啟伺服器行程（os.execv，PID 不變，背景服務和 nohup 都適用）。
+    多等幾秒，讓前端有時間讀到「正在重新啟動」的訊息。"""
+    if _restarting.is_set():
+        return
+    _restarting.set()
+
+    def run():
+        while active():
+            time.sleep(2)
+        time.sleep(delay)
+        print("[update] 重新啟動伺服器以載入新版 yt-dlp", flush=True)
+        os.chdir(SERVER_DIR)
+        os.execv(sys.executable, [sys.executable, "server.py"])
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 # ---------- 只跑 AI / 重新整理 ----------

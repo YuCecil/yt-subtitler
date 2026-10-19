@@ -9,3 +9,4 @@ server/.env
 cache/
 server.log
 .DS_Store
+server/.ytdlp-checked

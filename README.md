@@ -55,6 +55,7 @@ cd ~/yt-subtitler
 ./ytsub status          # 狀態、進行中的工作
 ./ytsub start | stop | restart
 ./ytsub logs            # 即時日誌
+./ytsub update          # 更新 yt-dlp（平常會自動更新，見下方）
 ./ytsub service on|off  # 開機自動啟動
 ./ytsub test            # 跑自動化測試
 ```
@@ -83,6 +84,7 @@ cd ~/yt-subtitler
 | 某段字幕怪怪的 | 先按「重新整理」；還是不對就記下時間點回報 |
 | 轉錄時電腦很燙 | 正常，GPU 滿載；轉完就會降溫。一次只會轉一部，其他排隊 |
 | 私人／會員限定／直播中的影片 | 無法下載，面板會顯示原因 |
+| 突然所有影片都下載失敗 | YouTube 改版造成。伺服器每 3 天、以及下載失敗時會自動更新 yt-dlp 並重啟；也可以手動 `./ytsub update` |
 
 ## 架構
 

@@ -48,6 +48,7 @@
     stopEvents(overlay);
     player.appendChild(overlay);
     makeDraggable(overlay, player);
+    new ResizeObserver(() => applyFontScale()).observe(player);  // 全螢幕、劇院模式、迷你播放器
 
     panel = document.createElement("div");
     panel.className = "yts-panel";
@@ -157,11 +158,19 @@
     updatePanelForData();
   }
 
+  // 字級設定值 = 播放器高 480px（一般觀看）時的大小；全螢幕會放大、迷你播放器會縮小
+  const BASE_PLAYER_H = 480;
+  function applyFontScale() {
+    const h = overlay.parentElement?.clientHeight || BASE_PLAYER_H;
+    const scale = Math.min(2.4, Math.max(0.5, h / BASE_PLAYER_H));
+    overlay.style.fontSize = Math.round(prefs.fontSize * scale) + "px";
+  }
+
   function applyPrefs() {
     if (!overlay) return;
     overlay.style.left = prefs.x + "%";
     overlay.style.top = prefs.y + "%";
-    overlay.style.fontSize = prefs.fontSize + "px";
+    applyFontScale();
     overlay.style.display = prefs.visible ? "" : "none";
     panel.querySelector('[data-val="font"]').textContent = prefs.fontSize;
     panel.querySelector('[data-val="offset"]').textContent = (prefs.offset > 0 ? "+" : "") + prefs.offset.toFixed(1) + "s";
@@ -566,6 +575,41 @@
       tr.el.classList.toggle("yts-empty", idx < 0);
     }
     overlay.classList.toggle("yts-show", any);
+    if (any) avoidObstacles(player);
+  }
+
+  // 控制列出現時、或 YouTube 自己的字幕開著時，字幕被擋到就往上移（跟 YouTube 原生字幕的做法一樣）
+  let lift = 0;
+  function avoidObstacles(player) {
+    // 用 offset* 算「沒有上移時」的位置：它不受 transform 影響。
+    // 若用 getBoundingClientRect，上移動畫進行中讀到的是半路的位置，會越算越歪。
+    const p = player.getBoundingClientRect();
+    const w = overlay.offsetWidth, h = overlay.offsetHeight;
+    const base = {  // 字幕以 (left, top) 為底部中點：translate(-50%, -100%)
+      left: p.left + overlay.offsetLeft - w / 2, right: p.left + overlay.offsetLeft + w / 2,
+      bottom: p.top + overlay.offsetTop, top: p.top + overlay.offsetTop - h,
+    };
+    const obstacles = [];
+    if (!player.classList.contains("ytp-autohide")) {
+      const bar = player.querySelector(".ytp-chrome-bottom");
+      if (bar) obstacles.push(bar.getBoundingClientRect());
+    }
+    for (const c of player.querySelectorAll(".caption-window")) {
+      if (c.textContent.trim()) obstacles.push(c.getBoundingClientRect());
+    }
+    // 由下往上處理：先避開控制列，上移後若撞到 YouTube 字幕再繼續往上
+    obstacles.sort((a, b) => b.top - a.top);
+    let need = 0;
+    for (const r of obstacles) {
+      const hOverlap = base.left < r.right && base.right > r.left;
+      const vOverlap = base.bottom - need > r.top - 6 && base.top - need < r.bottom;
+      if (hOverlap && vOverlap) need = base.bottom - (r.top - 6);
+    }
+    need = Math.max(0, Math.round(need));
+    if (need !== lift) {
+      lift = need;
+      overlay.style.setProperty("--yts-lift", lift + "px");
+    }
   }
 
   // ---------- 啟動 ----------

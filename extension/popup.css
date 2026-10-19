@@ -43,3 +43,16 @@ li a:focus-visible { outline: 2px solid var(--mark); outline-offset: -2px; }
 .meta { margin-top: 2px; color: var(--muted); font-size: 12px; }
 .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: rgba(255, 216, 77, .14); color: var(--mark); font-size: 11px; }
 .empty { color: var(--muted); }
+.row { display: flex; align-items: baseline; justify-content: space-between; }
+#manage {
+  padding: 3px 8px;
+  color: var(--mark);
+  font: inherit;
+  font-size: 12px;
+  background: transparent;
+  border: 1px solid rgba(255, 216, 77, .4);
+  border-radius: 6px;
+  cursor: pointer;
+}
+#manage:hover { background: rgba(255, 216, 77, .1); }
+#manage:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; }

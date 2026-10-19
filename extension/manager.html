@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>字幕管理．字幕助手</title>
+  <link rel="icon" href="icons/icon32.png">
+  <link rel="stylesheet" href="manager.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>字幕管理</h1>
+        <p class="server" id="server">檢查伺服器中…</p>
+      </div>
+      <p class="totals" id="totals"></p>
+    </header>
+
+    <section id="busy" hidden></section>
+
+    <div class="tools">
+      <input id="q" type="search" placeholder="搜尋影片標題或術語" autocomplete="off">
+      <select id="sort" aria-label="排序">
+        <option value="updated">最近更新</option>
+        <option value="title">標題</option>
+        <option value="duration">影片長度</option>
+        <option value="bytes">佔用空間</option>
+      </select>
+    </div>
+
+    <p class="toast" id="toast" role="status" hidden></p>
+    <ul id="list"></ul>
+    <p class="empty" id="empty" hidden></p>
+  </main>
+  <script src="manager.js"></script>
+</body>
+</html>

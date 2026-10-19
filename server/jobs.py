@@ -71,6 +71,7 @@ def library():
         except Exception:
             continue
         segs = d.get("segments") or []
+        raw = raw_path(p.stem)
         items.append({
             "videoId": p.stem,
             "title": d.get("title", ""),
@@ -81,6 +82,9 @@ def library():
             "translated": bool(d.get("translation")),
             "updatedAt": d.get("updatedAt") or int(p.stat().st_mtime),
             "running": _jobs.get(p.stem, {}).get("state") == "running",
+            "hasRaw": raw.exists(),
+            "bytes": p.stat().st_size + (raw.stat().st_size if raw.exists() else 0),
+            "prompt": d.get("prompt", ""),
         })
     return sorted(items, key=lambda x: -x["updatedAt"])
 

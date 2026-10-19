@@ -61,7 +61,7 @@ async function refresh() {
   }));
 
   $("empty").hidden = lib.items.length > 0;
-  $("list").replaceChildren(...lib.items.map((x) => {
+  $("list").replaceChildren(...lib.items.slice(0, 8).map((x) => {
     const a = el("a");
     a.href = `https://www.youtube.com/watch?v=${x.videoId}`;
     a.target = "_blank";
@@ -76,5 +76,6 @@ async function refresh() {
   }));
 }
 
+$("manage").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("manager.html") }));
 refresh();
 setInterval(refresh, 2000);

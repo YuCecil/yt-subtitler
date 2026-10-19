@@ -18,7 +18,8 @@
 /* ---------- 字幕 ---------- */
 .yts-overlay {
   position: absolute;
-  transform: translate(-50%, -100%);
+  transform: translate(-50%, calc(-100% - var(--yts-lift, 0px)));
+  transition: transform .15s ease-out;
   z-index: 60;
   width: max-content;
   max-width: 88%;
@@ -327,3 +328,5 @@
 .yts-panel .yts-seg button { padding: 5px 8px; }
 .yts-panel .yts-seg button { white-space: nowrap; }
 .yts-field .yts-seg button { padding: 5px 7px; }
+
+@media (prefers-reduced-motion: reduce) { .yts-overlay { transition: none; } }

@@ -2,6 +2,7 @@
 
 流程：過濾幻覺 → 移除解碼失控的碎片 → 音樂區段合併成「♪ 音樂 ♪」→ 切成適合字幕的短句。
 """
+import difflib
 import re
 
 from opencc import OpenCC
@@ -114,6 +115,28 @@ MUSIC_WINDOW_LOGPROB = -0.45
 MUSIC_SEG_LOGPROB = -0.35
 MUSIC_MERGE_GAP = 60.0
 MUSIC_MIN_SPAN = 90.0
+# 第二道確認：收音差的講課也可能信心偏低（實測 API 示範段中位數 -0.51），
+# 但歌曲還有兩個講課沒有的特徵（實測：歌曲 -0.77 ~ -0.82、重複 0.50 ~ 0.56；講課 0.06 ~ 0.16）
+MUSIC_SPAN_LOGPROB = -0.65   # 整段信心中位數低於這個，或
+MUSIC_SPAN_REPEAT = 0.35     # 整段有這個比例以上的句子跟別句幾乎一樣（副歌、同一首歌重播）
+
+
+def _repeat_ratio(texts):
+    """有多少比例的句子跟區段內另一句幾乎一樣（歌詞的副歌、重播）。"""
+    norm = [t for t in (re.sub(r"[\W_]", "", x.lower()) for x in texts) if len(t) >= 4]
+    if not norm:
+        return 0.0
+    hit = sum(1 for i, t in enumerate(norm)
+              if any(j != i and difflib.SequenceMatcher(None, t, u).ratio() > 0.7 for j, u in enumerate(norm)))
+    return hit / len(norm)
+
+
+def _looks_like_song(raw, a, b):
+    inside = [s for s in raw if a <= s["start"] <= b]
+    lps = sorted(logprob(s) for s in inside)
+    if not lps:
+        return False
+    return lps[len(lps) // 2] < MUSIC_SPAN_LOGPROB or _repeat_ratio([s["text"] for s in inside]) >= MUSIC_SPAN_REPEAT
 
 
 def detect_music(raw):
@@ -137,7 +160,7 @@ def detect_music(raw):
         else:
             cur = [s["start"], s["end"], s["end"] - s["start"]]
             spans.append(cur)
-    spans = [sp for sp in spans if sp[2] >= MUSIC_MIN_SPAN]
+    spans = [sp for sp in spans if sp[2] >= MUSIC_MIN_SPAN and _looks_like_song(raw, sp[0], sp[1])]
     # 區段內信心較高的零星句子（歌詞偶爾聽得清楚）也一併算進音樂
     return [any(a <= m <= b for a, b, _ in spans) for m in mids]
 

@@ -83,6 +83,28 @@ class TestMusic:
                + [seg(150 + i, 153 + i, "講課") for i in range(0, 60, 3)])
         assert not any(detect_music(raw))
 
+    def test_noisy_lecture_is_not_music(self):
+        # 實際案例：老師示範申請 API key、網路斷線，收音差、信心約 -0.5，但每句都不一樣
+        lines = ["然後你就可以登錄", "我現在幾乎都是用Google登錄", "登入進去了以後大家就看到了API keys",
+                 "然後你就可以再按這邊就是Create API Key", "其實幾乎每一家都是長這樣", "因為我馬上要刪掉了所以這個就隨便來",
+                 "你再也看不到他只要按DOWN之後就看不到他了", "所以你一定要把它Copy下來", "你們連得上去嗎", "還是他只是暫時當的",
+                 "就是你先在你的雲端硬碟中間儲存一個副本", "我們開始做連線的動作"]
+        pool = "的一是了我不在人們有來他這上著個地到大里說就去子得也和那要下看天時過出小麼起你都把好還多沒為又可家學只以主會樣年想能生同老中十從自面前頭道它後然走很像見兩用她國動進成回什邊作對開而己些現山民候經發工向事命給長水幾義三聲於高手知理眼志點心戰二問但身方實吃做叫當住聽革打呢真全才四已所敵之最光產情路分總條白話東席次親如被花口放兒常氣五第使寫軍吧文運再果怎定許快明行因別飛外樹物活部門無往船望新帶隊先力完卻站代員機更九您每風級跟笑啊孩萬少直意夜比階連車重便鬥馬哪化太指變社似士者乾石滿日決百原拿群究各六本思解立河村八難早論嗎根共讓相研今其書坐接應關信覺步反處記將千找爭領或師結塊跑誰草越字加腳緊愛等習陣怕月青半火法題建趕位唱海七女任件感準張團屋離色臉片科倒睛利世剛且由送切星導晚表夠整認響雪流未場該並底深刻平偉忙提確近亮輕講農古黑告界拉名呀土清陽照辦史改歷轉畫造嘴此治北必服雨穿內識驗傳業菜爬睡興形量咱觀苦體眾通衝合破友度術飯公旁房極南槍讀沙歲線野堅空收算至政城勞落錢特圍弟勝教熱展包歌類漸強數鄉呼性音答哥際舊神座章幫啦受系令跳非何牛取入岸敢掉忽種裝頂急林停息句區衣般報葉壓慢叔背細"
+        import random
+        rnd = random.Random(7)
+        lines = [l + "".join(rnd.sample(pool, 10)) for l in lines * 6]  # 每句都不一樣
+        raw = ([seg(i, i + 3, "講課") for i in range(0, 60, 3)]
+               + [seg(60 + i, 64 + i, lines[i // 4], -0.52) for i in range(0, 280, 4)]
+               + [seg(340 + i, 343 + i, "講課") for i in range(0, 60, 3)])
+        assert not any(detect_music(raw))
+
+    def test_repetitive_song_is_music_even_if_not_very_low(self):
+        chorus = ["I'm gonna be a magician", "cast my spells all day", "生成AI魔法帶你走進門位", "創意變成to the world"]
+        raw = ([seg(i, i + 3, "講課") for i in range(0, 60, 3)]
+               + [seg(60 + i, 63 + i, chorus[(i // 3) % 4], -0.55) for i in range(0, 240, 3)]
+               + [seg(300 + i, 303 + i, "講課") for i in range(0, 60, 3)])
+        assert any(detect_music(raw))
+
     def test_postprocess_merges_music_into_one_marker(self):
         raw = ([seg(i, i + 3, "前面講課") for i in range(0, 30, 3)]
                + [seg(30 + i, 33 + i, "I'm gonna be a magician", -0.7) for i in range(0, 300, 3)]

@@ -156,7 +156,7 @@ function renderList() {
       : b.updatedAt - a.updatedAt);
 
   const total = items.reduce((s, x) => s + x.bytes, 0);
-  $("totals").textContent = items.length ? `${items.length} 部影片．共 ${mb(total)}` : "";
+  $("totals").textContent = items.length ? `${items.length} 部影片，共 ${mb(total)}` : "";
   $("empty").hidden = shown.length > 0;
   $("empty").textContent = items.length ? "沒有符合的影片" : "還沒有字幕。打開 YouTube 影片，點播放器右下角的「字」開始。";
 
@@ -168,7 +168,7 @@ function renderList() {
     const zh = x.language === "zh";
     const busy = x.running;
     const meta = el("div", { class: "meta" },
-      `${langName(x.language)}．${hm(x.duration)}．${x.lines} 句．${date(x.updatedAt)} 更新．${mb(x.bytes)}`,
+      ...[langName(x.language), hm(x.duration), `${x.lines} 句`, `${date(x.updatedAt)} 更新`, mb(x.bytes)].map((t) => el("span", {}, t)),
       x.corrected ? el("span", { class: "tag" }, "已校正") : null,
       x.translated ? el("span", { class: "tag" }, "已翻譯") : null,
       busy ? el("span", { class: "tag" }, "處理中") : null);
@@ -198,7 +198,7 @@ async function refresh() {
     health = h;
     items = lib.items;
     $("server").className = "server";
-    $("server").textContent = `伺服器執行中（v${h.version}）．AI 校正/翻譯：${h.openai ? "可用" : "未設定 API key"}`;
+    $("server").textContent = `伺服器執行中（v${h.version}）。AI 校正與翻譯${h.openai ? "可用" : "需要先設定 OpenAI API key"}`;
   } catch {
     health = null;
     $("server").className = "server off";

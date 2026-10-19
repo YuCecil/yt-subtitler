@@ -100,7 +100,7 @@
           <div class="yts-stepper"><span>字級</span>
             <button data-act="font-" aria-label="縮小字級">−</button><b data-val="font"></b><button data-act="font+" aria-label="放大字級">+</button>
           </div>
-          <div class="yts-stepper"><span>偏移</span>
+          <div class="yts-stepper"><span>時間偏移</span>
             <button data-act="off-" aria-label="字幕提早 0.5 秒">−</button><b data-val="offset"></b><button data-act="off+" aria-label="字幕延後 0.5 秒">+</button>
           </div>
         </div>
@@ -108,13 +108,13 @@
           <button data-act="toggle" class="yts-togglebtn">隱藏字幕</button>
           <button data-act="raw" class="yts-rawbtn yts-zh-only">看原稿</button>
           <button data-act="resetpos">重設位置</button>
+        </div>
+        <div class="yts-links yts-files">
           <button data-act="srt">下載 SRT</button>
           <button data-act="txt">下載逐字稿</button>
-        </div>
-        <div class="yts-foot">
-          <p class="yts-hint">拖曳字幕可移動．Option+S 開關字幕</p>
           <button data-act="delete" class="yts-delete">刪除字幕</button>
         </div>
+        <p class="yts-hint">拖曳字幕可以移動位置，Option+S 開關字幕</p>
       </section>`;
     stopEvents(panel);
     player.appendChild(panel);

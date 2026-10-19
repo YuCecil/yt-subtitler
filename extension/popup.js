@@ -44,7 +44,7 @@ async function refresh() {
   }
   $("dot").className = "dot on";
   $("server").className = "server";
-  $("server").textContent = `伺服器執行中（v${health.version}）．AI 校正/翻譯：${health.openai ? "可用" : "未設定 API key"}`;
+  $("server").textContent = `伺服器執行中（v${health.version}）`;
 
   const titles = Object.fromEntries(lib.items.map((x) => [x.videoId, x.title]));
   const busy = health.busy || [];
@@ -65,7 +65,7 @@ async function refresh() {
     const a = el("a");
     a.href = `https://www.youtube.com/watch?v=${x.videoId}`;
     a.target = "_blank";
-    const meta = el("div", "meta", `${langName(x.language)}．${hm(x.duration)}．${ago(x.updatedAt)}`);
+    const meta = el("div", "meta", `${langName(x.language)}，${hm(x.duration)}，${ago(x.updatedAt)}`);
     if (x.corrected) meta.append(el("span", "tag", "已校正"));
     if (x.translated) meta.append(el("span", "tag", "已翻譯"));
     if (x.running) meta.append(el("span", "tag", "處理中"));

@@ -1,0 +1,209 @@
+"""Whisper 原始句子 → 字幕。純邏輯，不碰模型，可以單獨測試，也能拿存下來的原始結果重算。
+
+流程：過濾幻覺 → 移除解碼失控的碎片 → 音樂區段合併成「♪ 音樂 ♪」→ 切成適合字幕的短句。
+"""
+import re
+
+from opencc import OpenCC
+
+import languages
+
+s2t = OpenCC("s2twp")  # 簡體 → 台灣繁體（含用語，例如 软件 → 軟體）
+
+MUSIC_TEXT = "♪ 音樂 ♪"
+CJK_RE = re.compile(r"[㐀-鿿]")
+NATIVE_RE = {  # 判斷「這句是不是以影片語言為主」用的文字範圍
+    "zh": CJK_RE,
+    "ja": re.compile(r"[㐀-鿿぀-ヿ]"),
+    "ko": re.compile(r"[가-힯]"),
+}
+
+
+# ---------- 單句過濾 ----------
+URL_RE = re.compile(r"^\W*(https?://|www\.)?[\w.-]+\.(com|net|org|tw|br|cn|io)(\.\w+)?\W*$", re.I)
+
+
+def logprob(seg):
+    """Whisper 的平均信心。偶爾會是 NaN（解碼數值溢位，內容多半是亂碼），當成極低信心處理；
+    NaN 不處理的話，所有「小於門檻」的比較都會是 False，等於繞過全部過濾。"""
+    lp = seg.get("avg_logprob", 0)
+    return -2.0 if lp != lp else lp
+
+
+def is_hallucination(seg, prompt="", lang="zh"):
+    text = seg["text"].strip()
+    if not text or not re.search(r"\w", text):  # 空白或只剩標點
+        return True
+    if languages.has_foreign_script(text, lang):
+        return True
+    # 每段都帶提示詞時，Whisper 偶爾會在靜音處把提示詞念出來
+    if len(text) >= 6 and text in (prompt or ""):
+        return True
+    if URL_RE.match(text):  # 「www.gmail.com.br」這類憑空冒出的網址
+        return True
+    lp = logprob(seg)
+    if seg.get("no_speech_prob", 0) > 0.6 and lp < -1.0:
+        return True
+    if lp < -1.2:  # 實測：課堂播放的影片雜音約 -3.2，正常講課約 -0.1 ~ -0.3
+        return True
+    if seg.get("compression_ratio", 0) > 2.6:  # 同一句話鬼打牆重複
+        return True
+    p = languages.profile(lang)
+    low = (s2t.convert(text) if lang == "zh" else text).lower()  # 原始結果可能是簡體，比對前先轉繁體
+    if any(j in low for j in p.junk_strong):
+        return True
+    # 弱特徵：正常講課也可能出現的詞（例如「字幕」），只在短句時才判定為幻覺
+    native = NATIVE_RE.get(lang)
+    limit = p.weak_limit if native and native.search(text) else 40  # 例：中文 12 字、英文 40 字元以內
+    return len(text) < limit and any(j in low for j in p.junk_weak)
+
+
+# ---------- 解碼失控的區段 ----------
+
+def _runs(items, pred, max_gap):
+    """找出連續（彼此間隔 < max_gap 秒）都符合 pred 的區段，回傳 [(起, 迄)] 索引範圍。"""
+    runs, start = [], None
+    for i, s in enumerate(items):
+        ok = pred(s) and (start is None or s["start"] - items[i - 1]["end"] < max_gap)
+        if ok and start is None:
+            start = i
+        elif not ok and start is not None:
+            runs.append((start, i))
+            start = i if pred(s) else None
+    if start is not None:
+        runs.append((start, len(items)))
+    return runs
+
+
+def drop_derailed(raw, lang):
+    """移除解碼失控的區段（課堂中播放影片、雜音、切換畫面時 Whisper 吐出的碎片）：
+    - 連續 3 句以上、每句只有 1~2 個字的碎片（「那 / 我 / 這邊 / 我 / 這邊」）
+    - 連續 3 句以上不是影片語言的句子（例如中文課裡的英文亂碼），且信心偏低或長度近乎 0 秒
+    只用在中日韓這類「外語句子很容易分辨」的語言。"""
+    native = NATIVE_RE.get(lang)
+    if native is None:
+        return raw
+    drop = set()
+    tiny = lambda s: len(re.sub(r"[\W_]", "", s["text"])) <= 2
+    for a, b in _runs(raw, tiny, 3.0):
+        if b - a >= 3:
+            drop.update(range(a, b))
+
+    def foreign(s):
+        t = s["text"].strip()
+        n_native = len(native.findall(t))
+        very_low = logprob(s) < -0.6
+        if n_native > 6 or (n_native > 2 and not very_low):  # 以影片語言為主的句子不動
+            return False
+        low = very_low or (s["end"] - s["start"]) < 0.15
+        return len(re.findall(r"[A-Za-z]+", t)) >= 2 and low
+
+    for a, b in _runs(raw, foreign, 5.0):
+        if b - a >= 3:
+            drop.update(range(a, b))
+    return [s for i, s in enumerate(raw) if i not in drop]
+
+
+# ---------- 音樂 ----------
+# Whisper 辨識歌曲時信心明顯偏低。實測（TAICA 直播課）：
+#   講課 avg_logprob 中位數約 -0.17、單句最低約 -0.31；歌曲中位數約 -0.70。
+# 用 60 秒視窗中位數找低信心句子，再要求「低信心句子加總」連續超過 90 秒才算音樂，
+# 避免講課中偶爾一段聽不清楚（實測誤判的都在 50 秒以內）就被當成音樂。
+MUSIC_WINDOW = 60.0
+MUSIC_WINDOW_LOGPROB = -0.45
+MUSIC_SEG_LOGPROB = -0.35
+MUSIC_MERGE_GAP = 60.0
+MUSIC_MIN_SPAN = 90.0
+
+
+def detect_music(raw):
+    mids = [(s["start"] + s["end"]) / 2 for s in raw]
+    flags = []
+    for i, s in enumerate(raw):
+        lp = logprob(s) if "avg_logprob" in s else None
+        if lp is None or lp >= MUSIC_SEG_LOGPROB:
+            flags.append(False)
+            continue
+        near = sorted(logprob(r) for r, m in zip(raw, mids) if abs(m - mids[i]) <= MUSIC_WINDOW / 2)
+        flags.append(near[len(near) // 2] < MUSIC_WINDOW_LOGPROB)
+
+    spans, cur = [], None
+    for s, flag in zip(raw, flags):
+        if not flag:
+            continue
+        if cur and s["start"] - cur[1] < MUSIC_MERGE_GAP:
+            cur[1] = s["end"]
+            cur[2] += s["end"] - s["start"]
+        else:
+            cur = [s["start"], s["end"], s["end"] - s["start"]]
+            spans.append(cur)
+    spans = [sp for sp in spans if sp[2] >= MUSIC_MIN_SPAN]
+    # 區段內信心較高的零星句子（歌詞偶爾聽得清楚）也一併算進音樂
+    return [any(a <= m <= b for a, b, _ in spans) for m in mids]
+
+
+# ---------- 斷句 ----------
+PUNCT = "，。！？、；：,.!?;:"
+
+
+def _convert(lang):
+    return s2t.convert if lang == "zh" else (lambda t: t)
+
+
+def split_segment(seg, lang="zh"):
+    """用詞級時間戳把長句切成適合字幕的短句（優先在標點或詞界處斷）。"""
+    p = languages.profile(lang)
+    conv = _convert(lang)
+    words = seg.get("words") or []
+    if not words:
+        return [{"start": round(seg["start"], 2), "end": round(seg["end"], 2), "text": conv(seg["text"].strip())}]
+    out, buf, start = [], "", None
+
+    def flush(end):
+        nonlocal buf, start
+        text = conv(buf.strip())
+        if text:
+            out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+        buf, start = "", None
+
+    for i, w in enumerate(words):
+        if start is None:
+            start = w["start"]
+        buf += w["word"]
+        nxt = words[i + 1]["word"] if i + 1 < len(words) else ""
+        n = len(buf.strip())
+        at_break = buf.rstrip()[-1:] in PUNCT or nxt.startswith(" ")
+        # 有空白分詞的語言只在詞界斷，避免把單字切開
+        if (n >= p.hard and (not p.spaced or at_break or not nxt)) or (n >= p.soft and at_break):
+            flush(w["end"])
+    if buf.strip():
+        flush(words[-1]["end"])
+    return out
+
+
+# ---------- 整體 ----------
+
+def postprocess(raw, prompt, lang, log=print):
+    """raw：Whisper 原始句子（已做過單句過濾）。回傳字幕句子列表。"""
+    # 先判斷音樂再清碎片：歌詞多半是低信心的外語句子，先清碎片會把歌詞刪掉，音樂段就認不出來了
+    music = detect_music(raw)
+    if any(music):
+        log(f"[music] {sum(music)} 句判定為音樂")
+    speech = [s for s, m in zip(raw, music) if not m]
+    kept = {id(s) for s in drop_derailed(speech, lang)}
+    if len(kept) < len(speech):
+        log(f"[derail] 移除 {len(speech) - len(kept)} 句解碼失控的碎片")
+    pairs = [(s, m) for s, m in zip(raw, music) if m or id(s) in kept]
+
+    segs = []
+    for s, is_music in pairs:
+        if is_music:
+            # 連續的音樂段合併成一條，取代聽不清楚的歌詞亂碼
+            if segs and segs[-1].get("music") and s["start"] - segs[-1]["end"] < MUSIC_MERGE_GAP:
+                segs[-1]["end"] = round(s["end"], 2)
+            else:
+                segs.append({"start": round(s["start"], 2), "end": round(s["end"], 2), "text": MUSIC_TEXT, "music": True})
+            continue
+        # 切句後再過濾一次：幻覺句可能黏在正常句子後面，整段太長時第一次沒被濾掉
+        segs.extend(x for x in split_segment(s, lang) if not is_hallucination(x, prompt, lang))
+    return segs

@@ -171,7 +171,8 @@ def correct_segments(segments, context, on_progress=None):
             if on_progress:
                 on_progress(done / len(batches))
 
-    if usage["failed_batches"] == len(batches):
+    if batches and usage["failed_batches"] == len(batches):
         raise RuntimeError("OpenAI 校正全部失敗，請看伺服器 log")
-    out = [{**s, "text": t} for s, t in zip(segments, fixed)]
+    # 「♪ 音樂 ♪」標記不讓 AI 動
+    out = [{**s, "text": s["text"] if s.get("music") else t} for s, t in zip(segments, fixed)]
     return out, usage

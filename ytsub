@@ -1,0 +1,130 @@
+#!/bin/zsh
+# YT Subtitler 管理工具
+#   ./ytsub start | stop | restart | status | logs | service on|off | test
+# stop / restart 遇到正在轉錄的影片會拒絕（加 --force 強制）。
+set -u
+ROOT=${0:A:h}
+LABEL=com.ytsubtitler.server
+PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
+URL=http://127.0.0.1:8765
+LOG=$ROOT/server.log
+PY=$ROOT/server/.venv/bin/python
+
+up() { curl -s -m 2 $URL/health >/dev/null 2>&1 }
+service_installed() { [[ -f $PLIST ]] }
+service_loaded() { launchctl print gui/$UID/$LABEL >/dev/null 2>&1 }
+
+# 解析 /health 的 JSON（用系統內建的 python3；它是 3.9，所以不用新語法）
+health_py() {
+  H=$(curl -s -m 2 $URL/health 2>/dev/null) /usr/bin/python3 - "$1" <<'PY'
+import json, os, sys
+try:
+    d = json.loads(os.environ.get("H") or "{}")
+except ValueError:
+    d = {}
+busy = d.get("busy") or []
+lines = ["  %s  %s  %d%%" % (j["videoId"], j["stage"], round((j.get("progress") or 0) * 100)) for j in busy]
+if sys.argv[1] == "busy":
+    print("\n".join(lines))
+else:
+    print("伺服器執行中（v%s）" % d.get("version", "?"))
+    print("OpenAI：" + ("可用，模型 " + d["openaiModel"] if d.get("openai") else "未設定（server/.env）"))
+    print("進行中：" + ("無" if not lines else ""))
+    for ln in lines:
+        print(ln)
+PY
+}
+
+busy() { health_py busy }
+
+guard_busy() {
+  [[ ${1:-} == --force ]] && return 0
+  local b=$(busy)
+  if [[ -n $b ]]; then
+    echo "有影片正在處理，停止伺服器會中斷它："
+    echo "$b"
+    echo "等它完成再試，或加 --force 強制。"
+    exit 1
+  fi
+}
+
+wait_up() {
+  for i in {1..60}; do up && return 0; sleep 1; done
+  echo "伺服器 60 秒內沒有回應，看一下日誌：$LOG"; tail -5 $LOG; return 1
+}
+
+do_start() {
+  if up; then echo "伺服器已經在執行"; return 0; fi
+  if service_installed; then
+    service_loaded || launchctl bootstrap gui/$UID $PLIST
+    launchctl kickstart gui/$UID/$LABEL
+  else
+    nohup $ROOT/start.sh >> $LOG 2>&1 &
+    disown
+  fi
+  wait_up && echo "伺服器已啟動：$URL"
+}
+
+do_stop() {
+  if service_loaded; then
+    launchctl bootout gui/$UID/$LABEL 2>/dev/null
+  fi
+  pkill -f "$ROOT/server/.venv/bin/python server.py" 2>/dev/null || pkill -f ".venv/bin/python server.py" 2>/dev/null
+  for i in {1..10}; do up || { echo "伺服器已停止"; return 0; }; sleep 1; done
+  echo "伺服器沒有停下來"; return 1
+}
+
+write_plist() {
+  mkdir -p ${PLIST:h}
+  cat > $PLIST <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$ROOT/start.sh</string></array>
+  <key>WorkingDirectory</key><string>$ROOT/server</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+}
+
+case ${1:-status} in
+  start)   do_start ;;
+  stop)    guard_busy ${2:-}; do_stop ;;
+  restart) guard_busy ${2:-}; do_stop; do_start ;;
+  status)
+    if up; then health_py status
+    else echo "伺服器沒有在執行（./ytsub start 啟動）"; fi
+    service_installed && echo "開機自動啟動：開啟" || echo "開機自動啟動：關閉（./ytsub service on 開啟）"
+    ;;
+  logs)    tail -n 50 -f $LOG ;;
+  service)
+    case ${2:-} in
+      on)
+        guard_busy ${3:-}
+        up && do_stop
+        write_plist
+        launchctl bootstrap gui/$UID $PLIST
+        wait_up && echo "已開啟開機自動啟動，伺服器也已經在背景執行"
+        ;;
+      off)
+        guard_busy ${3:-}
+        service_loaded && launchctl bootout gui/$UID/$LABEL 2>/dev/null
+        rm -f $PLIST
+        echo "已關閉開機自動啟動（伺服器已停止，要用時 ./ytsub start）"
+        ;;
+      *) echo "用法：./ytsub service on|off" ;;
+    esac
+    ;;
+  test)    cd $ROOT && $PY -m pytest tests -q ;;
+  *)
+    echo "用法：./ytsub start | stop | restart | status | logs | service on|off | test"
+    echo "  stop / restart 在有影片處理中時會拒絕，加 --force 強制"
+    ;;
+esac

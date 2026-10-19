@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from openai import OpenAI
 from pydantic import BaseModel
 
+import languages
+
 
 def model():
     return os.environ.get("OPENAI_TRANSLATE_MODEL") or os.environ.get("OPENAI_MODEL") or "gpt-6-luna"
@@ -50,8 +52,12 @@ def available():
     return bool(os.environ.get("OPENAI_API_KEY"))
 
 
-def build_cues(segments):
+def build_cues(segments, lang=""):
     """把字幕行合併成完整句。句尾標點即斷；太長則在逗號處斷，再不行就強制斷。"""
+    spaced = languages.profile(lang).spaced
+    join = " " if spaced else ""  # 日文、泰文等沒有空白分詞，合併時不能插空白
+    max_chars = MAX_CUE_CHARS if spaced else MAX_CUE_CHARS // 2
+    short = (lambda t: len(t.split()) <= 2) if spaced else (lambda t: len(t) <= 3)
     cues, cur = [], None
     for s in segments:
         if s.get("music"):  # 「♪ 音樂 ♪」自成一句，不併進前後的講話
@@ -64,12 +70,12 @@ def build_cues(segments):
             cur = {"start": s["start"], "end": s["end"], "src": s["text"].strip()}
         else:
             cur["end"] = s["end"]
-            cur["src"] += " " + s["text"].strip()
+            cur["src"] += join + s["text"].strip()
         text = cur["src"]
         dur = cur["end"] - cur["start"]
         sentence_end = re.search(r"[.?!。？！][\"')\]]*$", text)
         clause_end = re.search(r"[,;:，；：]$", text)
-        if sentence_end or (dur >= MAX_CUE_SEC * 0.6 and clause_end) or dur >= MAX_CUE_SEC or len(text) >= MAX_CUE_CHARS:
+        if sentence_end or (dur >= MAX_CUE_SEC * 0.6 and clause_end) or dur >= MAX_CUE_SEC or len(text) >= max_chars:
             cues.append(cur)
             cur = None
     if cur:
@@ -77,10 +83,10 @@ def build_cues(segments):
     # 被強制斷開後只剩一兩個字的尾巴（例如 "school."），併回前一句
     merged = []
     for c in cues:
-        if (merged and not c.get("music") and not merged[-1].get("music") and len(c["src"].split()) <= 2 and c["start"] - merged[-1]["end"] < 1.0
-                and not re.search(r"[.?!]$", merged[-1]["src"])):
+        if (merged and not c.get("music") and not merged[-1].get("music") and short(c["src"])
+                and c["start"] - merged[-1]["end"] < 1.0 and not re.search(r"[.?!。？！]$", merged[-1]["src"])):
             merged[-1]["end"] = c["end"]
-            merged[-1]["src"] += " " + c["src"]
+            merged[-1]["src"] += join + c["src"]
         else:
             merged.append(c)
     return [{**c, "start": round(c["start"], 2), "end": round(c["end"], 2)} for c in merged]
@@ -118,18 +124,23 @@ def split_zh(cue):
     return out
 
 
-def translate_segments(segments, context, on_progress=None):
+def translate_segments(segments, context, on_progress=None, lang=""):
     """回傳 (cues, lines, 用量)。cue = {start, end, src, text(整句中文)}；lines = 切成短行的中文字幕。"""
     client = OpenAI()
-    cues = build_cues(segments)
+    cues = build_cues(segments, lang)
     src = [c["src"] for c in cues]
-    out = [""] * len(src)
-    batches = [(i, min(i + CHUNK, len(src))) for i in range(0, len(src), CHUNK)]
+    # 「♪ 音樂 ♪」不用翻
+    out = [c["src"] if c.get("music") else "" for c in cues]
+    todo = [i for i, c in enumerate(cues) if not c.get("music")]
+    batches = [(todo[i], todo[min(i + CHUNK, len(todo)) - 1] + 1) for i in range(0, len(todo), CHUNK)]
+    if not batches:
+        return cues, [ln for c in cues for ln in split_zh({**c, "text": c["src"]})], \
+            {"input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "missing": 0}
     usage = {"input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "missing": 0}
     done = 0
 
     def call(a, b, only=None):
-        idx = only or range(a, b)
+        idx = only or [i for i in range(a, b) if not cues[i].get("music")]
         before = "\n".join(src[max(0, a - OVERLAP):a])
         after = "\n".join(src[b:b + OVERLAP])
         body = "\n".join(f"{i}\t{src[i]}" for i in idx)
@@ -143,7 +154,7 @@ def translate_segments(segments, context, on_progress=None):
         a, b = batch
         got, u = call(a, b)
         tokens = [u.input_tokens, u.output_tokens]
-        missing = [i for i in range(a, b) if not got.get(i)]
+        missing = [i for i in range(a, b) if not cues[i].get("music") and not got.get(i)]
         if missing:  # 漏翻的行補翻一次
             more, u2 = call(a, b, only=missing)
             got.update(more)
@@ -156,7 +167,8 @@ def translate_segments(segments, context, on_progress=None):
             try:
                 (a, b), got, (tin, tout) = fut.result()
                 for i in range(a, b):
-                    out[i] = got.get(i, "")
+                    if not cues[i].get("music"):
+                        out[i] = got.get(i, "")
                 usage["input_tokens"] += tin
                 usage["output_tokens"] += tout
             except Exception as e:

@@ -29,13 +29,15 @@ HOST, PORT = "127.0.0.1", 8765  # 擴充功能寫死連這個位址
 
 MODELS = {
     "fast": os.environ.get("YTS_MODEL", "mlx-community/whisper-large-v3-turbo"),
-    "accurate": "mlx-community/whisper-large-v3-mlx",  # 完整版，慢 3~4 倍；實測不一定比較準
+    "accurate": os.environ.get("YTS_ACCURATE_MODEL", "mlx-community/Qwen3-ASR-1.7B-bf16"),
 }
+ALIGN_WHISPER_MODEL = "mlx-community/whisper-small-mlx"
+FALLBACK_ACCURATE_WHISPER = "mlx-community/whisper-large-v3-mlx"
 
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
 
-# 降噪：去低頻嗡嗡聲與高頻嘶聲、FFT 降噪、動態音量正規化（拉高小聲的講者）
-AUDIO_FILTER = "highpass=f=80,lowpass=f=8000,afftdn=nf=-25,dynaudnorm=f=150:g=15"
+# 輕量前處理：只去低頻嗡嗡聲與動態音量正規化（移除 afftdn/lowpass 以免削弱清輔音與英文術語）
+AUDIO_FILTER = "highpass=f=80,dynaudnorm"
 
 MAX_DURATION_HOURS = 6  # 超過就拒絕，避免誤丟 24 小時直播存檔把電腦燒一整晚

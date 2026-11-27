@@ -18,7 +18,7 @@ import media
 import prompts
 import translate
 import updater
-from config import CACHE, MODELS, SERVER_DIR
+from config import ALIGN_WHISPER_MODEL, CACHE, FALLBACK_ACCURATE_WHISPER, MODELS, SERVER_DIR
 from errors import Cancelled, DownloadFailed, UserError
 from postprocess import postprocess
 
@@ -190,18 +190,40 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
         with _gpu:
             _check_cancel(vid)
             try:
-                _set(vid, stage="載入模型" if asr.local_model_path(repo) else "首次下載模型（約 1.5 GB）")
-                model = asr.ensure_model(repo)
-                if lang == "auto":
-                    _set(vid, stage="偵測語言")
-                    lang = asr.detect_language(wav, model)
-                _set(vid, language=lang)  # 讓前端提早知道第二步是「校正」還是「翻譯」
-                initial = prompts.build_prompt(info, prompt, lang)
-                carry = prompts.build_carry_prompt(info, prompt, lang)
-                print(f"[prompt] {vid} lang={lang} {initial}\n[carry] {carry}", flush=True)
-                _set(vid, stage="轉錄中" + ("（高準確度）" if quality == "accurate" else ""), progress=0.0)
-                raw = asr.transcribe(wav, model, initial, carry, lang, info.get("duration") or 0,
-                                     _progress(vid), lambda st: _set(vid, stage=st, progress=0.0), log)
+                if asr.is_qwen3_model(repo):
+                    if lang == "auto":
+                        _set(vid, stage="偵測語言")
+                        det_path = asr.ensure_model(ALIGN_WHISPER_MODEL)
+                        lang = asr.detect_language(wav, det_path)
+                    _set(vid, language=lang)
+                    _check_cancel(vid)
+                    initial = prompts.build_prompt(info, prompt, lang)
+                    if asr.qwen3_supports(lang):
+                        print(f"[qwen3] {vid} lang={lang} model={repo} align={ALIGN_WHISPER_MODEL}", flush=True)
+                        raw = asr.transcribe_qwen3_aligned(
+                            wav, repo, ALIGN_WHISPER_MODEL, lang, info.get("duration") or 0,
+                            _progress(vid), lambda st: _set(vid, stage=st), log,
+                        )
+                    else:
+                        repo = FALLBACK_ACCURATE_WHISPER
+                        _set(vid, stage="載入模型" if asr.local_model_path(repo) else "首次下載模型（約 3 GB）")
+                        model = asr.ensure_model(repo)
+                        _set(vid, stage="轉錄中（高準確度）", progress=0.0)
+                        raw = asr.transcribe(wav, model, initial, "", lang, info.get("duration") or 0,
+                                             _progress(vid), lambda st: _set(vid, stage=st, progress=0.0), log)
+                else:
+                    _set(vid, stage="載入模型" if asr.local_model_path(repo) else "首次下載模型（約 1.5 GB）")
+                    model = asr.ensure_model(repo)
+                    if lang == "auto":
+                        _set(vid, stage="偵測語言")
+                        lang = asr.detect_language(wav, model)
+                    _set(vid, language=lang)  # 讓前端提早知道第二步是「校正」還是「翻譯」
+                    initial = prompts.build_prompt(info, prompt, lang)
+                    carry = prompts.build_carry_prompt(info, prompt, lang)
+                    print(f"[prompt] {vid} lang={lang} {initial}", flush=True)
+                    _set(vid, stage="轉錄中" + ("（高準確度）" if quality == "accurate" else ""), progress=0.0)
+                    raw = asr.transcribe(wav, model, initial, carry, lang, info.get("duration") or 0,
+                                         _progress(vid), lambda st: _set(vid, stage=st, progress=0.0), log)
             finally:
                 print(f"[mem] {vid} peak {asr.release_memory():.1f}GB", flush=True)
 

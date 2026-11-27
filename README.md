@@ -71,7 +71,8 @@ cd ~/yt-subtitler
 | `OPENAI_REASONING` | 校正推理量（low / medium / high） | `medium` |
 | `OPENAI_TRANSLATE_MODEL` | 翻譯模型 | 同 `OPENAI_MODEL` |
 | `OPENAI_TRANSLATE_REASONING` | 翻譯推理量 | `low` |
-| `YTS_MODEL` | Whisper 模型 | `mlx-community/whisper-large-v3-turbo` |
+| `YTS_MODEL` | 快速模式 Whisper 模型 | `mlx-community/whisper-large-v3-turbo` |
+| `YTS_ACCURATE_MODEL` | 高準確度模式模型（搭配 `whisper-small-mlx` 對齊時間軸） | `mlx-community/Qwen3-ASR-1.7B-bf16` |
 
 改完 `./ytsub restart` 生效。費用參考（gpt-6-luna）：一小時的課校正約 NT$0.5、翻譯約 NT$0.5。
 
@@ -104,7 +105,8 @@ YouTube 頁面（extension/）
 | `server/server.py` | HTTP API |
 | `server/jobs.py` | 工作排程、取消、字幕檔讀寫 |
 | `server/media.py` | 下載與降噪 |
-| `server/asr.py` | Whisper 轉錄、語言偵測、補空白段 |
+| `server/asr.py` | Whisper / Qwen3-ASR 雙軌轉錄、語言偵測、補空白段 |
+| `server/align.py` | Qwen3 文字斷句與詞級時間軸對齊（純邏輯，有測試） |
 | `server/postprocess.py` | 幻覺過濾、音樂偵測、斷句（純邏輯，有測試） |
 | `server/languages.py` | 各語言的提示詞、斷句、幻覺句 |
 | `server/correct.py` / `translate.py` | AI 校正／翻譯 |

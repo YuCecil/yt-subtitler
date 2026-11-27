@@ -31,9 +31,11 @@ def test_split_zh_keeps_time_range():
 
 def test_prompts_per_language():
     info = {"title": "Lecture 1: Intro", "description": "Supply and demand\nhttps://x.y/z"}
-    assert build_prompt(info, "", "zh").startswith("以下是大學課程")
+    zh = build_prompt(info, "", "zh")
+    assert zh.startswith("以下是大學課程") and "Supply" not in zh
     assert build_prompt(info, "", "ja").startswith("以下は大学の講義")
     en = build_prompt(info, "elasticity", "en")
     assert "Terms: elasticity" in en and "https" not in en
-    assert build_carry_prompt(info, "彈性, 需求", "zh").endswith("。")
+    # carry prompt 已停用（實測會惡化 CER 與速度）
+    assert build_carry_prompt(info, "彈性, 需求", "zh") == ""
     assert build_carry_prompt({}, "", "en") == ""

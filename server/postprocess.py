@@ -9,7 +9,7 @@ from opencc import OpenCC
 
 import languages
 
-s2t = OpenCC("s2twp")  # 簡體 → 台灣繁體（含用語，例如 软件 → 軟體）
+s2t = OpenCC("s2tw")  # 簡體 → 台灣繁體字型（不用 s2twp，避免「圖像→影象」等專有名詞誤轉）
 
 MUSIC_TEXT = "♪ 音樂 ♪"
 CJK_RE = re.compile(r"[㐀-鿿]")

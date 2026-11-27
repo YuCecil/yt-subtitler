@@ -10,3 +10,5 @@ cache/
 server.log
 .DS_Store
 server/.ytdlp-checked
+.agents/
+youtube_screenshot.png

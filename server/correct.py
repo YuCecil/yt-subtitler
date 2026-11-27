@@ -85,15 +85,42 @@ def _cjk_sound_sim(a, b):
 # 英數以整個單字為單位，中文以字為單位，避免把 Column 拆成單一字母比對
 TOKEN = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]|\s+|.", re.S)
 CJK = re.compile(r"^[\u3400-\u9fff]+$")
+_EN_STOP = {
+    "the", "and", "for", "with", "from", "this", "that", "are", "was", "were",
+    "have", "has", "not", "you", "your", "into", "about", "what", "how", "why",
+    "can", "will", "all", "one", "two", "use", "using", "http", "https", "www",
+}
 
 
-def _chunk_ok(a, b):
-    """一處修改是否像「辨識錯誤的修正」：同音/近音替換、英文拼字修正，或極小的增刪。"""
+def extract_known_terms(context: str) -> set[str]:
+    """從課程標題、術語提示與章節提取已知英文專有名詞（小寫集合），供校正防護放行。"""
+    if not context:
+        return set()
+    terms = set()
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{1,}", context):
+        parts = [w.replace("-", "")] + (w.split("-") if "-" in w else [])
+        for p in parts:
+            if len(p) < 2:
+                continue
+            # 2 字母詞只接受全大寫縮寫（如 AI、ML、QA），避免把 in/of/to/is 等普通介系詞收進來
+            if len(p) == 2 and not p.isupper():
+                continue
+            lp = p.lower()
+            if lp not in _EN_STOP:
+                terms.add(lp)
+    return terms
+
+
+def _chunk_ok(a, b, known_terms=None):
+    """一處修改是否像「辨識錯誤的修正」：同音/近音替換、英文拼字修正、已知課程術語，或極小的增刪。"""
     ka, kb = re.sub(r"[\W_]", "", a), re.sub(r"[\W_]", "", b)
     if ka == kb:  # 只差標點/空白
         return True
     if not ka or not kb:  # 增刪：最多 1 個字（漏字/多字），擋掉刪詞與跨行搬字
         return len(ka + kb) <= 1
+    # 已知課程英文專有名詞（如 WAG/Web → RAG、Division → Diffusion、硬背定 → Embedding）
+    if known_terms and kb.lower() in known_terms and len(ka) <= max(6, len(kb) + 4):
+        return True
     if CJK.match(ka) and CJK.match(kb):
         # 單字替換門檻放寬：口音或收音差時聲母韻母可能差很多（聖性→線性）
         return _cjk_sound_sim(ka, kb) >= (0.25 if len(ka) == len(kb) == 1 else MIN_SOUND_SIM)
@@ -104,13 +131,13 @@ def _chunk_ok(a, b):
     return _sim(_sound(ka), _sound(kb)) >= MIN_SOUND_SIM
 
 
-def merge_fix(old, new):
+def merge_fix(old, new, known_terms=None):
     """逐段套用修改：可信的修改採用，不可信的那一段保留原文。回傳 (結果, 被擋的段數)。"""
     ta, tb = TOKEN.findall(old), TOKEN.findall(new)
     out, rejected = [], 0
     for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
         a, b = "".join(ta[a1:a2]), "".join(tb[b1:b2])
-        if op == "equal" or _chunk_ok(a, b):
+        if op == "equal" or _chunk_ok(a, b, known_terms):
             out.append(b)
         else:
             out.append(a)
@@ -125,6 +152,7 @@ def available():
 def correct_segments(segments, context, on_progress=None):
     """回傳 (校正後 segments, 用量統計)。任何一批失敗就保留該批原文。"""
     client = OpenAI()
+    known_terms = extract_known_terms(context)
     texts = [s["text"] for s in segments]
     batches = [(i, min(i + CHUNK, len(texts))) for i in range(0, len(texts), CHUNK)]
     fixed = list(texts)
@@ -158,7 +186,7 @@ def correct_segments(segments, context, on_progress=None):
                     t = e.text.strip()
                     if not (a <= e.i < b) or not t or t == texts[e.i]:
                         continue
-                    merged, bad = merge_fix(texts[e.i], t)
+                    merged, bad = merge_fix(texts[e.i], t, known_terms=known_terms)
                     fixed[e.i] = merged
                     if bad:
                         usage["rejected"].append({"i": e.i, "from": texts[e.i], "to": t, "kept": merged})

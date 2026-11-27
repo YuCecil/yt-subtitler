@@ -1,7 +1,7 @@
 """AI 校正防護：可信的修改放行、亂改擋下。案例都來自實際的校正結果。"""
 import pytest
 
-from correct import merge_fix
+from correct import extract_known_terms, merge_fix
 
 GOOD = [("就加全核加上偏值,然後經過Etivation", "就加權和加上偏置,然後經過Activation"), ("先列後航", "先列後行"),
         ("MXM的矩陣", "MXN的矩陣"), ("後Colon,這個", "後Column,這個"), ("AE。你們", "A12。你們"), ("聖性代數", "線性代數"),
@@ -26,3 +26,14 @@ def test_rejects_rewrites(old, new):
 def test_partial_accept():
     merged, rejected = merge_fix("你就會發現現代很容易搞混", "但是你記得先列後行的概念的話,你就會發現現在很容易搞混")
     assert merged == "你就會發現現在很容易搞混" and rejected == 1
+
+
+def test_known_terms_allow_domain_fixes_without_weakening_guard():
+    terms = extract_known_terms("標題：Intro to AI in GPT-4o & Fine-tuning, Diffusion Model 與 RAG\n術語：Embedding, VAE")
+    assert {"ai", "gpt4o", "finetuning", "tuning", "diffusion", "rag", "embedding", "vae"} <= terms
+    assert "to" not in terms and "in" not in terms
+    assert merge_fix("我們在沒有Web的情況底下", "我們在沒有RAG的情況底下", known_terms=terms)[0] == "我們在沒有RAG的情況底下"
+    assert merge_fix("這個叫做硬背定的概念", "這個叫做Embedding的概念", known_terms=terms)[0] == "這個叫做Embedding的概念"
+    # 無關改寫與跨行搬字仍必須擋下
+    assert merge_fix("可以有ind", "可以有individual", known_terms=terms)[0] == "可以有ind"
+    assert merge_fix("提供的方法", "評量的方法", known_terms=terms)[0] == "提供的方法"

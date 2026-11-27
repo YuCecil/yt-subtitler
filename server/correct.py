@@ -177,7 +177,8 @@ def correct_segments(segments, context, on_progress=None):
         )
         return batch, resp.output_parsed, resp.usage
 
-    with ThreadPoolExecutor(WORKERS) as pool:
+    pool = ThreadPoolExecutor(WORKERS)
+    try:
         futures = [pool.submit(run, bt) for bt in batches]
         for fut in futures:
             try:
@@ -198,6 +199,11 @@ def correct_segments(segments, context, on_progress=None):
             done += 1
             if on_progress:
                 on_progress(done / len(batches))
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
 
     if batches and usage["failed_batches"] == len(batches):
         raise RuntimeError("OpenAI 校正全部失敗，請看伺服器 log")

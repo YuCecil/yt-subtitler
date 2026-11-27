@@ -1,5 +1,6 @@
 mlx-whisper==0.4.3
 qwen3-asr-mlx==0.3.0
+soundfile==0.14.0
 mlx==0.32.3
 yt-dlp[default]>=2026.8.19  # 不鎖版本：YouTube 改版時要能更新
 opencc-python-reimplemented==0.1.7

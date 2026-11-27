@@ -125,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "not found")
 
     def do_DELETE(self):
-        parts = self.path.strip("/").split("/")
+        parts = self.path.split("?")[0].strip("/").split("/")
         if len(parts) != 2 or parts[0] != "subs" or not VIDEO_ID_RE.match(parts[1]):
             return self._error(404, "not found")
         try:

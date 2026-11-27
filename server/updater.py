@@ -52,10 +52,13 @@ def is_stale():
 
 
 if __name__ == "__main__":
-    if "--if-stale" in sys.argv and not is_stale():
+    if_stale = "--if-stale" in sys.argv
+    if if_stale and not is_stale():
         sys.exit(0)
     try:
-        old, new = update()
+        old, new = update(timeout=30 if if_stale else 180)
         print(f"[update] yt-dlp {old}" + (f" → {new}" if new != old else "（已是最新版）"), flush=True)
-    except Exception as e:  # 沒網路之類的，不影響啟動
+    except Exception as e:
         print(f"[update] {e}", flush=True)
+        if not if_stale:
+            sys.exit(1)

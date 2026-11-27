@@ -73,7 +73,7 @@
       <details class="yts-make">
         <summary>製作設定</summary>
         <div class="yts-make-body">
-          <input class="yts-prompt" placeholder="補充術語或人名（選填）" title="影片標題與說明會自動帶入，這裡可以再補充">
+          <input class="yts-prompt" placeholder="補充術語或人名（選填）" title="影片標題與說明會在 AI 校正／翻譯時自動帶入；這裡補充的術語也會提供給語音辨識">
           <div class="yts-field">
             <span>影片語言</span>
             <div class="yts-seg">
@@ -82,7 +82,7 @@
           </div>
           <label class="yts-switch"><input type="checkbox" class="yts-correct"><span>中文影片用 AI 校正錯字</span></label>
           <label class="yts-switch"><input type="checkbox" class="yts-translate"><span>外語影片用 AI 翻成中文</span></label>
-          <label class="yts-switch"><input type="checkbox" class="yts-accurate"><span>高準確度模型（慢 3–4 倍）</span></label>
+          <label class="yts-switch"><input type="checkbox" class="yts-accurate"><span>高準確度模型（Qwen3 雙軌，較慢）</span></label>
           <div class="yts-redo">
             <button data-act="reprocess" class="yts-reprocess" title="用保存的辨識結果套用最新的過濾規則，幾秒鐘完成、不用重轉">重新整理</button>
             <button data-act="regen" title="重新下載並轉錄整部影片">重新轉錄</button>
@@ -329,7 +329,7 @@
   function summaryText(d) {
     if (!d.segments.length) return "沒有偵測到可以辨識的講話（可能整段都是音樂或靜音）";
     let text = `${langName(d.language || "zh")}，${d.segments.length} 句`;
-    if (d.rawSegments) text += showRaw ? "，正在看校正前的原稿" : `，AI 改了 ${d.corrected.changed} 句`;
+    if (d.rawSegments) text += showRaw ? "，正在看校正前的原稿" : `，AI 改了 ${d.corrected?.changed ?? 0} 句`;
     if (d.translation) text += `，翻成 ${d.translation.cues.length} 句中文`;
     if (d.quality === "accurate") text += "，高準確度模型";
     return text;

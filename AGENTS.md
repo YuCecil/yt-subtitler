@@ -1,6 +1,6 @@
 # AGENTS.md — YT Subtitler 開發與協作指南
 
-本文件提供給所有參與本專案的 AI Agent 與開發者，說明系統架構、模型設計決策、開發測試指令與關鍵禁區。
+本文件專為**任何新接手的 AI Agent（不限模型）與人類開發者**撰寫。開始修改程式碼前，請先完整閱讀第 3、4、5 節的紅線與實作契約，避免踩進已驗證的陷阱。
 
 ---
 
@@ -12,12 +12,12 @@
 
 ```text
 Chrome 擴充功能 (extension/)
-   │  HTTP JSON (http://127.0.0.1:8765)
+   │  content.js → background.js 代理 → HTTP JSON (http://127.0.0.1:8765)
    ▼
-本機 HTTP 伺服器 (server/server.py → server/jobs.py)
-   ├─ 1. 下載與前處理 (server/media.py)
+本機 HTTP 伺服器 (server/server.py → server/jobs.py，由 jobs._gpu 鎖保護，一次僅執行一部影片)
+   ├─ 1. 下載與輕量前處理 (server/media.py)
    │     yt-dlp 下載音訊 → ffmpeg 輕量濾波 (highpass=f=80,dynaudnorm → 16kHz mono WAV)
-   ├─ 2. 語音辨識 (server/asr.py，由 _gpu 鎖保護，一次僅執行一部影片)
+   ├─ 2. 語音辨識 (server/asr.py)
    │     ├─ fast 模式：mlx-community/whisper-large-v3-turbo
    │     └─ accurate 模式（雙軌）：
    │          軌 1：Qwen3-ASR-1.7B-bf16（3 分鐘分段聽寫，完成即釋放記憶體）
@@ -29,8 +29,8 @@ Chrome 擴充功能 (extension/)
    ├─ 4. 選用 AI 校正 / 翻譯 (server/correct.py, server/translate.py)
    │     ├─ 中文：OpenAI 依上下文修正同音字與課程術語（含拼音相似度＋已知術語防護）
    │     └─ 外語：OpenAI 翻譯成台灣繁體中文
-   └─ 5. 原子寫入快取 (cache/)
-         cache/<videoId>.json      前端顯示用字幕（含 rawSegments 原稿備份）
+   └─ 5. 原子寫入快取 (cache/，均走 .tmp → replace)
+         cache/<videoId>.json      前端顯示用字幕（含 rawSegments 原稿備份與 translation）
          cache/<videoId>.raw.json  原始辨識輸出（供「重新整理」不重跑 GPU 直接重算）
 ```
 
@@ -41,25 +41,54 @@ Chrome 擴充功能 (extension/)
 | 路徑 | 職責 | 備註 |
 |---|---|---|
 | `server/server.py` | HTTP API（`127.0.0.1:8765`） | 僅處理路由與 JSON/SRT 回應，無商業邏輯 |
-| `server/jobs.py` | 工作排程、狀態追蹤、取消、快取讀寫 | 所有寫入均為 `.tmp -> replace` 原子操作 |
-| `server/config.py` | 路徑、`.env` 載入、模型 ID、音訊濾鏡常數 | 集中管理設定 |
-| `server/media.py` | `yt-dlp` 下載（含重試與完整性檢查）與 `ffmpeg` 轉檔 | 自動拒絕直播／超長影片 |
+| `server/jobs.py` | 工作排程、`_gpu` 互斥鎖、取消、快取讀寫 | 所有寫入均為 `.tmp -> replace` 原子操作 |
+| `server/config.py` | 路徑、`.env` 載入、模型 ID、音訊濾鏡常數 | 啟動時載入一次 `.env` |
+| `server/errors.py` | 共用例外類別 | `UserError`、`DownloadFailed`、`Cancelled` |
+| `server/media.py` | `yt-dlp` 下載（含重試與完整性檢查）與 `ffmpeg` 轉檔 | 自動拒絕直播／超長影片（> 6 小時） |
 | `server/asr.py` | MLX 模型載入、語言偵測、Whisper 與 Qwen3 雙軌轉錄 | **唯一直接操作 GPU/MLX 的模組** |
-| `server/align.py` | Qwen3 文字斷句與 Whisper 詞級時間軸對齊 | **純邏輯、不碰 GPU**，便於單元測試 |
-| `server/postprocess.py` | 幻覺過濾、解碼失控碎片清除、音樂偵測、斷句 | **純邏輯、不碰 GPU** |
-| `server/prompts.py` | Whisper 極簡提示詞與 OpenAI 課程背景組合 | **純邏輯** |
+| `server/align.py` | Qwen3 文字斷句與 Whisper 詞級時間軸對齊 | **純邏輯、不碰 GPU**，有完整單元測試 |
+| `server/postprocess.py` | 幻覺過濾、解碼失控碎片清除、音樂偵測、斷句 | **純邏輯、不碰 GPU**，有完整單元測試 |
+| `server/prompts.py` | Whisper 極簡提示詞與 OpenAI 課程背景組合 | **純邏輯**，有單元測試 |
 | `server/languages.py` | 多語種斷句長度、允許文字範圍、常見幻覺清單 | 預設支援 ~100 種語言 |
 | `server/correct.py` | OpenAI 中文校對與 `merge_fix` 防護邏輯 | 含 `extract_known_terms()` 術語放行 |
 | `server/translate.py` | OpenAI 外語翻譯（先合併語意句再翻譯切回） | 支援雙語顯示 |
-| `server/updater.py` | `yt-dlp` 自動檢查更新與版本比對 | 需連網 |
-| `extension/` | Chrome MV3 擴充功能 | `content.js`（播放器字幕與面板）、`popup.*`、`manager.*`、`background.js` |
-| `tests/` | `pytest` 回歸測試套件（60 項測試） | 變更邏輯必須補測試並全數通過 |
-| `ytsub` | 伺服器管理 CLI | `start / stop / restart / status / logs / update / service / test` |
-| `install.sh` | Apple Silicon Mac 一鍵安裝腳本 | 檢查 `arm64`、安裝 `ffmpeg/deno/uv` 與 `.venv` |
+| `server/updater.py` | `yt-dlp` 自動檢查更新與版本比對 | 需連網；啟動逾時 30s、手動逾時 180s |
+| `server/requirements.txt` | 執行期 Python 依賴 | 含 `mlx-whisper`、`qwen3-asr-mlx`、`soundfile` |
+| `server/requirements-dev.txt` | 測試依賴（`pytest`） | `install.sh` 與 `./ytsub test` 均會自動安裝 |
+| `server/.env.example` | 環境變數範本 | `install.sh` 首次複製為 `server/.env` |
+| `extension/manifest.json` | Chrome MV3 擴充功能清單 | 宣告 `storage` 與 `http://127.0.0.1:8765/*` 權限 |
+| `extension/background.js` | MV3 Service Worker API 代理 | 專供 `content.js` 轉發至本機伺服器 |
+| `extension/content.js` / `.css` | YouTube 播放器字幕疊加、控制面板、快捷鍵 | 掛載於 `#movie_player` |
+| `extension/popup.*` | 工具列彈出視窗 | 顯示伺服器狀態、進行中工作、快速開管理頁 |
+| `extension/manager.*` | 字幕管理頁 | 搜尋、排序、批次下載 SRT/TXT、刪除 |
+| `tests/` | `pytest` 回歸測試套件（62 項測試） | 變更邏輯必須補測試並全數通過 |
+| `start.sh` | 伺服器實際啟動入口（`ytsub` 與 LaunchAgent 呼叫） | 檢查 `updater.py --if-stale` 後 `exec` 啟動 |
+| `ytsub` | 伺服器管理 CLI（**zsh 腳本**） | `start / stop / restart / status / logs / update / service / test` |
+| `install.sh` | Apple Silicon Mac 一鍵安裝腳本（**zsh 腳本**） | 檢查 `arm64`、裝 `ffmpeg/deno/uv` 與 `.venv` |
 
 ---
 
-## 3. 經實測驗證的關鍵設計原則（切勿走回頭路）
+## 3. 新接手必讀：環境與實作陷阱
+
+任何模型或開發者第一次操作本專案，務必留意以下 6 點：
+
+1. **`server/` 沒有 `__init__.py`（裸匯入架構）**：
+   - `server/*.py` 均使用同層裸匯入（例如 `import asr`、`from config import ...`）。
+   - **不可**在根目錄執行 `python -m server.server`；手動執行或寫一次性驗證腳本時，必須先 `cd server` 或設 `PYTHONPATH=server`（`tests/conftest.py` 與 `start.sh` 皆採此方式）。
+2. **`ytsub`、`install.sh`、`start.sh` 為 `#!/bin/zsh` 專屬腳本**：
+   - 使用了 zsh 專屬語法（如 `${0:A:h}`、`read -rs`、`read -q`），**不可用 `bash` 或 `sh` 執行**，請直接執行 `./ytsub ...` 或 `zsh ./install.sh`。
+3. **歷史保留簽名不可擅自重接**：
+   - `prompts.build_prompt(info, user_prompt, lang)` 的 `info` 參數與 `languages.Profile.course` 欄位為刻意保留不使用，**禁止為了「看起來沒用到」就把 `info["title"]` / `description` 重新接回 ASR prompt**（會違反第 4 節原則 #2）。
+4. **`127.0.0.1:8765` 硬編碼於 5 個檔案**：
+   - 若要變更 Port，必須同步修改：`server/config.py`、`extension/manifest.json`、`extension/background.js`、`extension/popup.js`、`extension/manager.js`（及 `ytsub` 的 `URL` 變數）。
+5. **自動化測試覆蓋邊界**：
+   - 純邏輯模組（`align`、`postprocess`、`correct`、`translate`、`prompts`）有完整單元測試；`server.py`、`jobs.py`、`media.py`、`asr.py` 與 `extension/` 尚未完整覆蓋單元測試，修改後務必以本機伺服器或端對端腳本實測驗證。
+6. **一般開發任務 vs 本地 `.agents/skills/`**：
+   - 本機開發環境可能存在已被 `.gitignore` 排除的 `.agents/skills/`（如個人轉字幕工作流技能），該類技能有其獨立規範；進行本專案程式碼開發與維護時，以本 `AGENTS.md` 為準。
+
+---
+
+## 4. 經實測驗證的關鍵設計原則（切勿走回頭路）
 
 以下規則均透過多部台灣中英夾雜課程（涵蓋不同講者、收音條件與靜音空檔）量化評測驗證，修改前務必遵守：
 
@@ -80,64 +109,121 @@ Chrome 擴充功能 (extension/)
 7. **`correct.py` 術語放行不可放寬停用詞或跨行搬字**
    - `extract_known_terms()` 對 2 字母詞僅收錄全大寫縮寫（如 `AI`, `ML`），並展開含連字號術語（如 `Fine-tuning`, `GPT-4o`），確保不誤放 `in/of/to/is` 等普通詞彙，也不放行跨行搬字（如 `ind → individual`）。
 8. **GPU 記憶體與取消安全**
-   - Qwen3-ASR 執行階段必須在 `try...finally` 內呼叫 `qwen_model.close()` 與 `mx.clear_cache()`，避免 3.5GB+ 權重殘留；所有長步驟須透過 `on_progress` 與 `_check_cancel` 支援隨時中斷。
+   - Qwen3-ASR 執行階段必須在 `try...finally` 內呼叫 `qwen_model.close()` 與 `mx.clear_cache()`，避免 3.5GB+ 權重殘留。
+   - OpenAI 併發執行緒池（`correct.py`、`translate.py`）遇到 `Cancelled` 必須立即呼叫 `pool.shutdown(wait=False, cancel_futures=True)`，避免繼續送出未執行的計費請求。
 
 ---
 
-## 4. 常用指令與測試規範
+## 5. Chrome 擴充功能架構與開發守則（`extension/`）
 
-### 伺服器管理
+1. **MV3 通訊代理規則（必看）**：
+   - `content.js` 運行於 `https://www.youtube.com/*`，**嚴禁直接呼叫 `fetch("http://127.0.0.1:8765/...")`**（會遭 YouTube CSP 與瀏覽器混合內容限制阻擋），必須透過 `chrome.runtime.sendMessage({ type: "api", path, method, body })` 經 `background.js` 轉發。
+   - `popup.js` 與 `manager.js` 為擴充功能自身頁面，直接 `fetch`。
+   - `background.js` 回應解析為 JSON（失敗時退回 `{}`），勿透過它下載純文字 `.srt`（前端 SRT 匯出皆由 `GET /subs/<id>` JSON 在瀏覽器端組裝，以便支援雙語／譯文）。
+2. **YouTube SPA 導航與播放器掛載**：
+   - 透過 `yt-navigate-finish` 事件偵測換片，僅在 `/watch?v=...` 啟用（不處理 `/shorts/`）。
+   - `.yts-overlay` 與 `.yts-panel` 必須掛載在 `#movie_player` 內（全螢幕時才會顯示），控制按鈕 `.yts-btn` 插入 `.ytp-right-controls` 最前面。
+   - `stopEvents()` 攔截面板與字幕層的滑鼠／鍵盤／滾輪冒泡，避免誤觸 YouTube 暫停或快捷鍵；`Option+S`（`Alt+S`）在 capture phase 處理且須排除輸入框焦點。
+3. **`chrome.storage.local` 設定鍵與刻意不持久化的欄位**：
+   - 唯一 key 為 `prefs`：`{ fontSize: 26, x: 50, y: 88, visible: true, offset: 0, correct: true, translate: true, language: "auto", mode: "zh" }`。
+   - `accurate`（高準確度模型）與 `prompt`（補充術語）**刻意不存入 `prefs`**，換片重置並在載入快取時從 `/subs/<id>` 還原。
+4. **避障動畫實作禁區（`avoidObstacles`）**：
+   - 字幕層透過 CSS 變數 `--yts-lift` 自動避開 YouTube 下方控制列 `.ytp-chrome-bottom` 與原生 `.caption-window`。
+   - 計算基準位置**必須使用 `offsetLeft / offsetTop / offsetWidth / offsetHeight`**，**嚴禁改用 `getBoundingClientRect()`**（上移動畫期間會讀到位移中間值而越算越歪）。
+5. **前後端隱性字串耦合（修改 `jobs.py` 文案前必查）**：
+   - `content.js` 透過 `/AI/.test(job.stage)` 判斷是否進入第二步（`jobs.py` 的 `"AI 校正中"` / `"AI 翻譯中"` 必須包含 `"AI"`）。
+   - `content.js` 透過 `job.stage === "取消中"` 鎖定取消按鈕（不可隨意改字）。
+   - `content.js` 透過 `/校正|翻譯/.test(job.error)` 判斷是否為 AI 階段失敗（`_ai_steps` 與 `_ai_only` 皆須保留「校正」或「翻譯」字眼）。
+
+---
+
+## 6. 快取資料結構契約（`cache/`）
+
+`cache/<videoId>.json` 核心欄位（前後端共同依賴，不可破壞）：
+
+```json
+{
+  "videoId": "11碼ID",
+  "title": "影片標題（字串，不可為 null）",
+  "channel": "頻道名稱",
+  "duration": 3600.0,
+  "model": "mlx-community/Qwen3-ASR-1.7B-bf16",
+  "quality": "fast | accurate",
+  "language": "zh | en | ja | ...",
+  "prompt": "使用者補充術語",
+  "whisperPrompt": "ASR 實際使用的 initial_prompt",
+  "context": "給 OpenAI 校正/翻譯的完整課程背景",
+  "segments": [{"start": 1.2, "end": 4.5, "text": "...", "music": true}],
+  "rawSegments": [{"start": 1.2, "end": 4.5, "text": "..."}],
+  "corrected": {"model": "gpt-6-luna", "changed": 12, "input_tokens": 0, "output_tokens": 0},
+  "translation": {"model": "gpt-6-luna", "cues": [...], "lines": [...]},
+  "createdAt": 1700000000,
+  "updatedAt": 1700000000
+}
+```
+
+- 前端以 `Boolean(data.rawSegments)` 判斷「已校正」、`Boolean(data.translation)` 判斷「已翻譯」、`language === "zh"` 決定第二步走校正否則走翻譯。
+- `cache/<videoId>.raw.json` 存放 `{lang, initial, segments: [{start, end, text, words, avg_logprob, no_speech_prob, compression_ratio}]}`，供 `POST /reprocess` 免重跑 GPU 直接重算字幕。
+
+---
+
+## 7. 修改生效與驗證標準流程（SOP）
+
+### 常用維運指令
 ```sh
 ./ytsub status           # 查看伺服器、模型與進行中的工作
 ./ytsub start            # 啟動伺服器 (127.0.0.1:8765)
-./ytsub stop             # 停止（有進行中工作會拒絕，加 --force 強制）
-./ytsub restart          # 修改 server/ 後重啟生效
+./ytsub stop             # 停止（加 --force 強制中斷進行中工作）
+./ytsub restart          # 修改 server/ 或 .env 後重啟生效（支援 --force）
 ./ytsub logs             # 追蹤 server.log
-./ytsub update           # 更新 yt-dlp
-./ytsub service on|off   # 開關 macOS LaunchAgent 開機自啟
+./ytsub update           # 更新 yt-dlp（支援 --force）
+./ytsub service on|off   # 開關 macOS LaunchAgent 開機自啟（支援 --force）
 ```
 
 ### 執行測試
 ```sh
-# 完整回歸測試（需要可存取 Apple Metal GPU 的環境，因 test_updater.py 會 import mlx.core）
+# 1. 完整回歸測試（需要可存取 Apple Metal GPU 的環境；若缺 pytest 會自動安裝 requirements-dev.txt）
 ./ytsub test
 
-# 在無 GPU / 沙盒環境僅跑純邏輯測試（align / postprocess / correct / prompts / translate）
-server/.venv/bin/python -m pytest tests --ignore=tests/test_updater.py -q
+# 2. 無 GPU / 沙盒環境僅跑純邏輯測試（align / postprocess / correct / prompts / translate）
+#    （test_updater.py 會匯入 jobs -> asr -> mlx.core，在無 Metal 沙盒環境下收集會報錯）
+server/.venv/bin/python -m pytest tests --ignore=tests/test_updater.py -p no:cacheprovider -q
 ```
 
-### 擴充功能開發
-- 修改 `extension/` 後，至 `chrome://extensions` 點擊「重新載入」，並重新整理 YouTube 分頁。
-- 修改 `server/` 後，執行 `./ytsub restart` 使新程式碼生效。
+### 修改後驗證檢查表
+- **修改 `server/` 邏輯**：先跑測試套件 → `./ytsub restart` → 若只改後處理可對既有影片打 `POST /reprocess` 快速驗證。
+- **修改 `server/.env`**：必須 `./ytsub restart` 才會重新載入。
+- **修改 `extension/`**：至 `chrome://extensions` 點擊「重新載入」→ 重新整理 YouTube 分頁。
 
 ---
 
-## 5. HTTP API 契約（`127.0.0.1:8765`）
+## 8. HTTP API 契約（`127.0.0.1:8765`）
 
-變更以下欄位時務必同步檢查 `extension/content.js`、`popup.js`、`manager.js`：
+錯誤回應統一回傳 `{"error": "中文說明"}`（狀態碼 `400` / `404` / `409`）；成功回應 `200` 或非同步接受 `202`。
 
-| 方法與路徑 | 用途 |
+| 方法與路徑 | 用途與關鍵回應 |
 |---|---|
-| `GET /health` | 回傳 `{ok, version, models, openai, openaiModel, translateModel, busy}` |
-| `GET /library` | 回傳 `{items: [...]}`（已轉錄影片清單與統計） |
-| `POST /jobs` | 建立轉錄工作 `{videoId, prompt?, quality?, language?, correct?, translate?, force?}` |
-| `GET /jobs/<id>` | 查詢進度 `{state, stage, progress, language?, error?}` |
-| `POST /jobs/<id>/cancel` | 取消工作 |
-| `POST /correct` | 對既有字幕執行中文 AI 校正 `{videoId}` |
-| `POST /translate` | 對外語字幕執行 AI 翻譯 `{videoId}` |
-| `POST /reprocess` | 由 `cache/<id>.raw.json` 重新套用後處理規則 `{videoId}` |
-| `GET /subs/<id>` / `.srt` | 取得字幕 JSON（附 `hasRaw`）或下載 SRT |
-| `DELETE /subs/<id>` | 刪除字幕與 `.raw.json`（執行中回傳 409） |
+| `GET /health` | `200` `{ok, version, models, openai, openaiModel, translateModel, busy: [{videoId, stage, progress}]}` |
+| `GET /library` | `200` `{items: [{videoId, title, language, duration, lines, corrected, translated, updatedAt, running, hasRaw, bytes, prompt}]}` |
+| `POST /jobs` | `202` 建立轉錄工作 `{videoId, prompt?, quality?, language?, correct?, translate?, force?}`（已存在且非 `force` 回 `200`） |
+| `GET /jobs/<id>` | `200` `{state: "none\|running\|done\|error\|cancelled", stage, progress, language?, error?}` |
+| `POST /jobs/<id>/cancel` | `200` `{cancelled: bool}` |
+| `POST /correct` | `202` 對既有字幕執行中文 AI 校正 `{videoId}` |
+| `POST /translate` | `202` 對外語字幕執行 AI 翻譯 `{videoId}` |
+| `POST /reprocess` | `202` 由 `cache/<id>.raw.json` 重新套用後處理規則 `{videoId}` |
+| `GET /subs/<id>` / `.srt` | `200` 字幕 JSON（附 `hasRaw`）或原文 SRT |
+| `DELETE /subs/<id>` | `200` 刪除字幕與 `.raw.json`（執行中回傳 `409`） |
 
 ---
 
-## 6. 環境變數與安全規範
+## 9. 環境變數與安全規範
 
 - **設定檔**：`server/.env`（範本見 `server/.env.example`）
   - `OPENAI_API_KEY`：OpenAI 校正／翻譯金鑰（**嚴禁寫入程式碼或提交進 Git**）
-  - `OPENAI_MODEL`（預設 `gpt-6-luna`）、`OPENAI_REASONING`（預設 `medium`）
-  - `OPENAI_TRANSLATE_MODEL`、`OPENAI_TRANSLATE_REASONING`（預設 `low`）
+  - `OPENAI_MODEL`（預設 `gpt-6-luna`；若個人 API 帳號無此模型權限，請改為帳號可用且支援 Responses API structured outputs 的模型）
+  - `OPENAI_REASONING`（預設 `medium`）
+  - `OPENAI_TRANSLATE_MODEL`（預設留空沿用 `OPENAI_MODEL`）、`OPENAI_TRANSLATE_REASONING`（預設 `low`）
   - `YTS_MODEL`（`fast` 預設 `mlx-community/whisper-large-v3-turbo`）
   - `YTS_ACCURATE_MODEL`（`accurate` 預設 `mlx-community/Qwen3-ASR-1.7B-bf16`）
-- **不可提交進版控的檔案**（已列於 `.gitignore`）：`server/.env`、`server/.venv/`、`cache/`、`server.log`、`.agents/`、`youtube_screenshot.png`、`.DS_Store`。
+- **不可提交進版控的檔案**（已列於 `.gitignore`）：`server/.env`、`server/.venv/`、`__pycache__/`、`.pytest_cache/`、`cache/`、`server.log`、`server/.ytdlp-checked`、`.agents/`、`youtube_screenshot.png`、`.DS_Store`。
 - 禁止在程式碼、註解、腳本或測試中硬編碼個人本機絕對路徑（例如 `/Users/<name>/...`）。

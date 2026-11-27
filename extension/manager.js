@@ -150,7 +150,7 @@ function renderList() {
   const sort = $("sort").value;
   const shown = items
     .filter((x) => !q || (x.title + " " + (x.prompt || "")).toLowerCase().includes(q))
-    .sort((a, b) => sort === "title" ? a.title.localeCompare(b.title, "zh-TW")
+    .sort((a, b) => sort === "title" ? (a.title || "").localeCompare(b.title || "", "zh-TW")
       : sort === "duration" ? b.duration - a.duration
       : sort === "bytes" ? b.bytes - a.bytes
       : b.updatedAt - a.updatedAt);

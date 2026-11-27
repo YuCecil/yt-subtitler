@@ -2,7 +2,7 @@
 
 幫**沒有字幕、收音又不好**的 YouTube 課程影片產生字幕，直接疊在 YouTube 播放器上，跟著播放速度、拖曳、全螢幕同步。
 
-- **本機轉錄**：用 Mac 的 GPU 跑 Whisper（mlx-whisper），影片不會上傳到任何地方
+- **本機轉錄**：用 Mac 的 GPU 跑 MLX 語音模型（快速模式 `whisper-large-v3-turbo`；高準確度模式 `Qwen3-ASR-1.7B` ＋ `whisper-small` 詞級對齊），影片不會上傳到任何地方
 - **中文影片**：OpenAI 依上下文校正同音錯字（例如「聖性代數 → 線性代數」），有拼音防護擋掉亂改，原稿隨時可以對照
 - **外語影片**：自動偵測語言（約 100 種），翻成自然的台灣繁體中文；可切換中文／原文／雙語
 - **聽不清楚的部分**：課堂播放的音樂標成「♪ 音樂 ♪」，雜音產生的亂碼自動過濾
@@ -39,7 +39,7 @@ cd ~/yt-subtitler
 
 點 Chrome 工具列上的擴充功能圖示，可以看到伺服器狀態、處理進度和所有轉好的影片。
 
-**提高辨識率**：在「製作設定」填課程術語或人名（例如「梯度下降, Transformer, 李宏毅」）。影片標題和說明會自動帶入。
+**提高辨識率**：在「製作設定」填課程術語或人名（例如「梯度下降, Transformer, 李宏毅」）。影片標題和說明會在 AI 校正／翻譯階段自動帶入。
 
 **按鈕說明**
 
@@ -60,7 +60,7 @@ cd ~/yt-subtitler
 ./ytsub test            # 跑自動化測試
 ```
 
-有影片正在轉錄時，`stop` 和 `restart` 會拒絕執行，避免中斷；加 `--force` 可以強制。
+有影片正在轉錄時，`stop`、`restart`、`update` 與 `service on|off` 會拒絕執行，避免中斷；加 `--force` 可以強制。
 
 ## 設定（server/.env）
 
@@ -94,7 +94,7 @@ YouTube 頁面（extension/）
    │  按「產生字幕」
    ▼
 本機伺服器 127.0.0.1:8765（server/）
-   yt-dlp 下載音訊 → ffmpeg 降噪 → 偵測語言 → mlx-whisper 轉錄（+ 補空白段）
+   yt-dlp 下載音訊 → ffmpeg 輕量前處理 → 偵測語言 → MLX 轉錄（Whisper 或 Qwen3-ASR 雙軌對齊）
    → 過濾幻覺／音樂／雜音碎片 → 切成字幕短句
    → OpenAI 校正（中文）或翻譯（外語）
    → cache/<id>.json（字幕）＋ cache/<id>.raw.json（原始辨識結果，重新整理用）
@@ -104,14 +104,17 @@ YouTube 頁面（extension/）
 |---|---|
 | `server/server.py` | HTTP API |
 | `server/jobs.py` | 工作排程、取消、字幕檔讀寫 |
-| `server/media.py` | 下載與降噪 |
+| `server/config.py` / `errors.py` | 設定與共用例外 |
+| `server/media.py` | 下載與輕量音訊前處理 |
 | `server/asr.py` | Whisper / Qwen3-ASR 雙軌轉錄、語言偵測、補空白段 |
 | `server/align.py` | Qwen3 文字斷句與詞級時間軸對齊（純邏輯，有測試） |
 | `server/postprocess.py` | 幻覺過濾、音樂偵測、斷句（純邏輯，有測試） |
-| `server/languages.py` | 各語言的提示詞、斷句、幻覺句 |
+| `server/prompts.py` / `languages.py` | 提示詞與各語言斷句、幻覺設定 |
 | `server/correct.py` / `translate.py` | AI 校正／翻譯 |
+| `server/updater.py` | `yt-dlp` 自動更新 |
+| `extension/background.js` | MV3 背景 API 代理 |
 | `extension/content.js` | 播放器上的面板與字幕 |
-| `extension/popup.*` | 工具列彈出視窗 |
+| `extension/popup.*` / `manager.*` | 工具列彈出視窗與字幕管理頁 |
 | `tests/` | 回歸測試（`./ytsub test`） |
 
 ## 注意

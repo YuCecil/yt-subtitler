@@ -29,6 +29,12 @@ def test_split_zh_keeps_time_range():
     assert all(len(l["text"]) <= 33 for l in lines)
 
 
+def test_split_zh_handles_punctuation_only_safely():
+    cue = {"start": 1, "end": 3, "text": "，，，，，，，，，，，，，，，，，，，，，，，，，，，，，，，，，，"}
+    lines = split_zh(cue)
+    assert len(lines) == 1 and lines[0]["start"] == 1 and lines[0]["end"] == 3
+
+
 def test_prompts_per_language():
     info = {"title": "Lecture 1: Intro", "description": "Supply and demand\nhttps://x.y/z"}
     zh = build_prompt(info, "", "zh")

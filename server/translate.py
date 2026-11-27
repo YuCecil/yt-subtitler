@@ -112,8 +112,10 @@ def split_zh(cue):
             buf = buf[ZH_LINE_MAX:]
     if buf:
         lines.append(buf)
-    lines = [ln.rstrip("，,、。") for ln in lines]
+    lines = [ln.rstrip("，,、。") for ln in lines if ln.rstrip("，,、。")]
     total = sum(len(ln) for ln in lines)
+    if not total:
+        return [{"start": cue["start"], "end": cue["end"], "text": text}]
     out, t = [], cue["start"]
     dur = cue["end"] - cue["start"]
     for ln in lines:
@@ -162,7 +164,8 @@ def translate_segments(segments, context, on_progress=None, lang=""):
             tokens[1] += u2.output_tokens
         return batch, got, tokens
 
-    with ThreadPoolExecutor(WORKERS) as pool:
+    pool = ThreadPoolExecutor(WORKERS)
+    try:
         for fut in [pool.submit(run, bt) for bt in batches]:
             try:
                 (a, b), got, (tin, tout) = fut.result()
@@ -177,6 +180,11 @@ def translate_segments(segments, context, on_progress=None, lang=""):
             done += 1
             if on_progress:
                 on_progress(done / len(batches))
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
 
     if usage["failed_batches"] == len(batches):
         raise RuntimeError("OpenAI 翻譯全部失敗，請看伺服器 log")

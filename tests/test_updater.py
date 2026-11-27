@@ -27,3 +27,10 @@ def test_update_failure_keeps_original_error(monkeypatch):
     monkeypatch.setattr(jobs.updater, "update", boom)
     with pytest.raises(UserError, match="下載失敗.*沒有網路"):
         jobs._try_update_ytdlp("abcdefghijk", DownloadFailed("下載失敗"))
+
+
+def test_ai_only_failure_includes_step_name_and_friendly_openai_error(monkeypatch):
+    monkeypatch.setattr(jobs, "load", lambda vid: {"videoId": vid, "language": "zh", "segments": [{"start": 0, "end": 1, "text": "hi"}]})
+    monkeypatch.setattr(jobs, "_correct", lambda vid, data: (_ for _ in ()).throw(RuntimeError("HTTP Error 403 model_not_found")))
+    with pytest.raises(UserError, match=r"AI 校正失敗.*無法存取設定的 OpenAI 模型"):
+        jobs._ai_only("abcdefghijk", "correct")

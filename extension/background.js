@@ -8,7 +8,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     headers: msg.body ? { "Content-Type": "application/json" } : undefined,
     body: msg.body ? JSON.stringify(msg.body) : undefined,
   })
-    .then(async (r) => sendResponse({ ok: r.ok, status: r.status, data: await r.json() }))
+    .then(async (r) => sendResponse({ ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) }))
     .catch((e) => sendResponse({ ok: false, status: 0, error: String(e) }));
   return true; // 非同步回應
 });

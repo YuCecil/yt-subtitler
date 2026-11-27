@@ -74,7 +74,7 @@ def library():
         raw = raw_path(p.stem)
         items.append({
             "videoId": p.stem,
-            "title": d.get("title", ""),
+            "title": d.get("title") or "",
             "language": d.get("language", "zh"),
             "duration": d.get("duration") or (segs[-1]["end"] if segs else 0),
             "lines": len(segs),
@@ -136,7 +136,7 @@ def _start(vid, stage, target, *args):
     """登記工作並開執行緒。已在跑就回傳現在的狀態。"""
     with _lock:
         if _jobs.get(vid, {}).get("state") == "running":
-            return dict(_jobs[vid])
+            return {k: v for k, v in _jobs[vid].items() if k != "cancel"}
         _jobs[vid] = {"state": "running", "stage": stage, "progress": 0.0}
         snapshot = dict(_jobs[vid])
     threading.Thread(target=_guard, args=(vid, target, *args), daemon=True).start()
@@ -182,7 +182,7 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
         except DownloadFailed as e:
             _try_update_ytdlp(vid, e)
         _check_cancel(vid)
-        _set(vid, stage="降噪處理", progress=0.0)
+        _set(vid, stage="音訊前處理", progress=0.0)
         wav = media.clean_audio(src, tmp)
         _check_cancel(vid)
 
@@ -227,9 +227,11 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
             finally:
                 print(f"[mem] {vid} peak {asr.release_memory():.1f}GB", flush=True)
 
-    # 存下 Whisper 原始輸出（含詞級時間戳與信心），之後調整過濾/音樂規則可直接重算，不必重轉
-    raw_path(vid).write_text(json.dumps({"lang": lang, "initial": initial, "segments": [
+    # 原子寫入原始辨識輸出（含詞級時間戳與信心），之後調整過濾/音樂規則可直接重算，不必重轉
+    raw_tmp = raw_path(vid).with_suffix(".tmp")
+    raw_tmp.write_text(json.dumps({"lang": lang, "initial": initial, "segments": [
         {k: s[k] for k in RAW_KEYS if k in s} for s in raw]}, ensure_ascii=False, default=float), encoding="utf-8")
+    raw_tmp.replace(raw_path(vid))
     segs = postprocess(raw, initial, lang, log)
     data = {
         "videoId": vid, "title": info.get("title", ""), "channel": info.get("channel", ""),
@@ -240,6 +242,21 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
     save(vid, data)  # 先存原稿，校正/翻譯失敗也不會白轉
     print(f"[done] {vid} {data['title']} ({len(segs)} 句)", flush=True)
     _ai_steps(vid, data, do_correct, do_translate)
+
+
+def _ai_friendly_error(e):
+    """把 OpenAI API 錯誤轉成看得懂的說明（避免誤套 yt-dlp 的 YouTube 403 規則）。"""
+    msg = str(e)
+    low = msg.lower()
+    if "401" in low or "invalid_api_key" in low or "incorrect api key" in low:
+        return "OpenAI API key 無效，請檢查 server/.env"
+    if "429" in low or "rate limit" in low or "insufficient_quota" in low:
+        return "OpenAI 額度不足或請求過於頻繁（429），請檢查帳單或稍後再試"
+    if "403" in low or "model_not_found" in low or "does not exist" in low:
+        return f"無法存取設定的 OpenAI 模型，請確認 server/.env 的模型名稱：{msg[:160]}"
+    if "timed out" in low or "timeout" in low or "connection" in low:
+        return "連線 OpenAI 逾時，請確認網路後再試"
+    return msg[:300]
 
 
 def _ai_steps(vid, data, do_correct, do_translate):
@@ -255,7 +272,7 @@ def _ai_steps(vid, data, do_correct, do_translate):
     except Exception as e:
         traceback.print_exc()
         step = "校正" if lang == "zh" else "翻譯"
-        raise UserError(f"字幕已產生，但 AI {step}失敗：{media.friendly_error(e)}") from e
+        raise UserError(f"字幕已產生，但 AI {step}失敗：{_ai_friendly_error(e)}") from e
 
 
 def _ensure_context(vid, data):
@@ -338,7 +355,14 @@ def start_ai(vid, kind):
 def _ai_only(vid, kind):
     data = load(vid)
     _set(vid, language=data.get("language", "zh"))
-    save(vid, _correct(vid, data) if kind == "correct" else _translate(vid, data))
+    try:
+        save(vid, _correct(vid, data) if kind == "correct" else _translate(vid, data))
+    except Cancelled:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        step = "校正" if kind == "correct" else "翻譯"
+        raise UserError(f"AI {step}失敗：{_ai_friendly_error(e)}") from e
 
 
 def start_reprocess(vid):

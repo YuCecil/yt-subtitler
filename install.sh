@@ -25,7 +25,8 @@ if [[ ! -x server/.venv/bin/python ]]; then
   uv venv --python 3.12 server/.venv
 fi
 say "安裝 Python 套件（第一次約 1 分鐘）…"
-uv pip install --quiet --python server/.venv/bin/python -r server/requirements.txt
+uv pip install --quiet --python server/.venv/bin/python -r server/requirements.txt -r server/requirements-dev.txt
+date +%s > server/.ytdlp-checked
 ok "Python 套件已安裝"
 
 if [[ ! -f server/.env ]]; then
@@ -35,7 +36,14 @@ if [[ ! -f server/.env ]]; then
   print "AI 校正（中文錯字）與翻譯（外語 → 中文）需要 OpenAI API key，可以之後再設定。"
   read -rs "key?貼上 OpenAI API key（直接按 Enter 跳過）："; print
   if [[ -n $key ]]; then
-    sed -i '' "s|^OPENAI_API_KEY=.*|OPENAI_API_KEY=$key|" server/.env
+    YTS_KEY="$key" server/.venv/bin/python -c '
+import os
+from pathlib import Path
+p = Path("server/.env")
+k = os.environ["YTS_KEY"]
+lines = [f"OPENAI_API_KEY={k}" if ln.startswith("OPENAI_API_KEY=") else ln for ln in p.read_text().splitlines()]
+p.write_text("\n".join(lines) + "\n")
+'
     ok "已存到 server/.env（只有你的帳號能讀）"
   else
     say "跳過。之後可以編輯 server/.env 填入"
@@ -45,16 +53,20 @@ else
 fi
 
 print
-read -q "ans?要不要現在先下載 Whisper 模型（約 1.5 GB），之後第一次轉錄就不用等？[y/N] " && {
+if read -q "ans?要不要現在先下載快速模式 Whisper 模型（約 1.5 GB），之後第一次轉錄就不用等？[y/N] "; then
   print; say "下載模型…"
   server/.venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')"
   ok "模型已下載"
-} || print
+else
+  print
+fi
 
 print
-read -q "ans?要不要開機自動啟動伺服器（建議，不然每次都要手動 ./ytsub start）？[y/N] " && {
+if read -q "ans?要不要開機自動啟動伺服器（建議，不然每次都要手動 ./ytsub start）？[y/N] "; then
   print; ./ytsub service on
-} || { print; ./ytsub start }
+else
+  print; ./ytsub start
+fi
 
 cat <<EOF
 

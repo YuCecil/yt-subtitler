@@ -70,7 +70,9 @@ def test_align_protects_against_long_silence_span():
 def test_align_fallback_when_whisper_empty():
     texts = ["第一句內容。", "短", "第二句內容。"]
     aligned = align_texts_to_whisper(texts, [], dur=1.0, offset=50.0)
-    assert len(aligned) == 3
+    # 1 秒內放不下 3 句：放不下的短句併進相鄰句，但文字一個都不能少、時間不能超出段落
+    assert "".join(s["text"] for s in aligned) == "".join(texts)
+    assert aligned[0]["start"] >= 50.0 and aligned[-1]["end"] <= 51.0
     for i in range(1, len(aligned)):
         assert aligned[i]["start"] >= aligned[i - 1]["end"]
         assert aligned[i]["end"] > aligned[i]["start"]

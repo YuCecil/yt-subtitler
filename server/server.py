@@ -26,6 +26,17 @@ from errors import UserError
 
 VERSION = "1.1.0"
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+
+
+def request_allowed(origin, host):
+    """只接受本機工具（curl、ytsub，沒有 Origin）與 Chrome 擴充功能（chrome-extension://）的請求。
+
+    不回傳 Access-Control-Allow-Origin：擴充功能有 host_permissions，不需要 CORS；
+    一般網頁（含 DNS rebinding 攻擊）不可觸發轉錄、花 OpenAI 額度或刪除字幕。"""
+    if host not in ALLOWED_HOSTS:
+        return False
+    return not origin or origin.startswith("chrome-extension://")
 
 
 def fmt_srt_time(t):
@@ -50,7 +61,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -64,14 +74,20 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def _forbidden(self):
+        """不是本機工具或擴充功能發出的請求：直接拒絕，不執行任何動作。"""
+        if request_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+            return False
+        self._error(403, "只接受字幕助手擴充功能或本機的請求")
+        return True
+
     def do_OPTIONS(self):
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+        # 不提供 CORS 預檢：擴充功能不需要，一般網頁的跨來源請求一律不放行
+        self._error(403, "不支援跨來源請求")
 
     def do_GET(self):
+        if self._forbidden():
+            return
         parts = self.path.split("?")[0].strip("/").split("/")
         if parts == ["health"]:
             return self._send(200, {
@@ -96,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "not found")
 
     def do_POST(self):
+        if self._forbidden():
+            return
         path = self.path.split("?")[0].rstrip("/")
         body = self._body()
         m = re.fullmatch(r"/jobs/([A-Za-z0-9_-]{11})/cancel", path)
@@ -125,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "not found")
 
     def do_DELETE(self):
+        if self._forbidden():
+            return
         parts = self.path.split("?")[0].strip("/").split("/")
         if len(parts) != 2 or parts[0] != "subs" or not VIDEO_ID_RE.match(parts[1]):
             return self._error(404, "not found")

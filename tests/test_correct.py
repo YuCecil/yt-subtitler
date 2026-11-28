@@ -37,3 +37,27 @@ def test_known_terms_allow_domain_fixes_without_weakening_guard():
     # 無關改寫與跨行搬字仍必須擋下
     assert merge_fix("可以有ind", "可以有individual", known_terms=terms)[0] == "可以有ind"
     assert merge_fix("提供的方法", "評量的方法", known_terms=terms)[0] == "提供的方法"
+
+
+def test_known_terms_ignore_description_and_generic_words():
+    ctx = ("標題：Lecture 5 - Introduction to Machine Learning for Individual Students\n"
+           "影片語言：中文\n影片說明：Please subscribe to our channel, see more videos here")
+    terms = extract_known_terms(ctx)
+    assert {"machine", "learning", "individual"} <= terms
+    for w in ("lecture", "introduction", "students", "see", "more", "channel", "subscribe", "our", "here"):
+        assert w not in terms
+    # 只從標題／術語行取：說明裡的一般英文字不能變成放行通道
+    for old, new in [("我們來看", "我們來see"), ("這個模型", "這個channel"), ("大家好", "大家more"),
+                     ("今天講的", "今天Lecture")]:
+        assert merge_fix(old, new, known_terms=terms)[0] == old, new
+
+
+def test_known_term_still_blocks_cross_line_moves_and_length_mismatch():
+    terms = extract_known_terms("標題：Individual Differences 與 Embedding\n術語：RAG")
+    assert "individual" in terms
+    assert merge_fix("可以有ind", "可以有individual", known_terms=terms)[0] == "可以有ind"
+    # 中文字數要和術語音節數對得上：兩個字聽不成 4 音節的 Individual
+    assert merge_fix("個別的學生", "Individual的學生", known_terms=terms)[0] == "個別的學生"
+    # 正常的術語修正仍放行
+    assert merge_fix("我們在沒有Web的情況", "我們在沒有RAG的情況", known_terms=terms)[0] == "我們在沒有RAG的情況"
+    assert merge_fix("叫做硬背定的概念", "叫做Embedding的概念", known_terms=terms)[0] == "叫做Embedding的概念"

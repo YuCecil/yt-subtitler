@@ -5,11 +5,14 @@
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
 import time
 import traceback
+
+import openai
 
 import asr
 import correct
@@ -100,7 +103,19 @@ def status(vid):
 
 def _set(vid, **kw):
     with _lock:
-        _jobs.setdefault(vid, {}).update(kw)
+        job = _jobs.setdefault(vid, {})
+        # 按下取消後維持「取消中」（前端靠這個字串鎖住取消按鈕），只有結束時（帶 cancel=False）才改
+        if job.get("cancel") and "cancel" not in kw:
+            kw.pop("stage", None)
+        job.update(kw)
+
+
+def _stage(vid, reset_progress=False):
+    """給 asr 回報階段用：先檢查取消，取消後不再改階段文字。"""
+    def f(st):
+        _check_cancel(vid)
+        _set(vid, stage=st, **({"progress": 0.0} if reset_progress else {}))
+    return f
 
 
 def _check_cancel(vid):
@@ -187,7 +202,9 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
         _check_cancel(vid)
 
         _set(vid, stage="等待其他影片轉錄完成", progress=0.0)
-        with _gpu:
+        while not _gpu.acquire(timeout=1):  # 排隊等 GPU 時也要能立刻取消
+            _check_cancel(vid)
+        try:
             _check_cancel(vid)
             try:
                 if asr.is_qwen3_model(repo):
@@ -197,20 +214,23 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
                         lang = asr.detect_language(wav, det_path)
                     _set(vid, language=lang)
                     _check_cancel(vid)
-                    initial = prompts.build_prompt(info, prompt, lang)
                     if asr.qwen3_supports(lang):
-                        print(f"[qwen3] {vid} lang={lang} model={repo} align={ALIGN_WHISPER_MODEL}", flush=True)
+                        # whisperPrompt / raw.initial 記錄「ASR 實際收到的提示」：Qwen3 只收使用者手動術語
+                        initial = prompts.build_qwen_context(prompt)
+                        print(f"[qwen3] {vid} lang={lang} model={repo} align={ALIGN_WHISPER_MODEL} "
+                              f"context={initial!r}", flush=True)
                         raw = asr.transcribe_qwen3_aligned(
                             wav, repo, ALIGN_WHISPER_MODEL, lang, info.get("duration") or 0,
-                            _progress(vid), lambda st: _set(vid, stage=st), log,
+                            _progress(vid), _stage(vid), log, context=initial,
                         )
                     else:
+                        initial = prompts.build_prompt(info, prompt, lang)
                         repo = FALLBACK_ACCURATE_WHISPER
                         _set(vid, stage="載入模型" if asr.local_model_path(repo) else "首次下載模型（約 3 GB）")
                         model = asr.ensure_model(repo)
                         _set(vid, stage="轉錄中（高準確度）", progress=0.0)
                         raw = asr.transcribe(wav, model, initial, "", lang, info.get("duration") or 0,
-                                             _progress(vid), lambda st: _set(vid, stage=st, progress=0.0), log)
+                                             _progress(vid), _stage(vid, reset_progress=True), log)
                 else:
                     _set(vid, stage="載入模型" if asr.local_model_path(repo) else "首次下載模型（約 1.5 GB）")
                     model = asr.ensure_model(repo)
@@ -223,9 +243,11 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
                     print(f"[prompt] {vid} lang={lang} {initial}", flush=True)
                     _set(vid, stage="轉錄中" + ("（高準確度）" if quality == "accurate" else ""), progress=0.0)
                     raw = asr.transcribe(wav, model, initial, carry, lang, info.get("duration") or 0,
-                                         _progress(vid), lambda st: _set(vid, stage=st, progress=0.0), log)
+                                         _progress(vid), _stage(vid, reset_progress=True), log)
             finally:
                 print(f"[mem] {vid} peak {asr.release_memory():.1f}GB", flush=True)
+        finally:
+            _gpu.release()
 
     # 原子寫入原始辨識輸出（含詞級時間戳與信心），之後調整過濾/音樂規則可直接重算，不必重轉
     raw_tmp = raw_path(vid).with_suffix(".tmp")
@@ -245,17 +267,21 @@ def _transcribe(vid, prompt, quality, lang, do_correct, do_translate):
 
 
 def _ai_friendly_error(e):
-    """把 OpenAI API 錯誤轉成看得懂的說明（避免誤套 yt-dlp 的 YouTube 403 規則）。"""
+    """把 OpenAI API 錯誤轉成看得懂的說明（避免誤套 yt-dlp 的 YouTube 403 規則）。
+    優先看 openai 套件的例外型別與 HTTP 狀態碼；不是 openai 例外時才用完整單字比對訊息。"""
     msg = str(e)
     low = msg.lower()
-    if "401" in low or "invalid_api_key" in low or "incorrect api key" in low:
+    code = getattr(e, "status_code", None)
+    has = lambda *pats: any(re.search(p, low) for p in pats)
+    if isinstance(e, openai.AuthenticationError) or code == 401 or has(r"\b401\b", r"invalid_api_key", r"incorrect api key"):
         return "OpenAI API key 無效，請檢查 server/.env"
-    if "429" in low or "rate limit" in low or "insufficient_quota" in low:
+    if isinstance(e, openai.RateLimitError) or code == 429 or has(r"\b429\b", r"rate limit", r"insufficient_quota"):
         return "OpenAI 額度不足或請求過於頻繁（429），請檢查帳單或稍後再試"
-    if "403" in low or "model_not_found" in low or "does not exist" in low:
+    if (isinstance(e, (openai.PermissionDeniedError, openai.NotFoundError)) or code in (403, 404)
+            or has(r"\b403\b", r"model_not_found", r"does not exist")):
         return f"無法存取設定的 OpenAI 模型，請確認 server/.env 的模型名稱：{msg[:160]}"
-    if "timed out" in low or "timeout" in low or "connection" in low:
-        return "連線 OpenAI 逾時，請確認網路後再試"
+    if isinstance(e, (openai.APITimeoutError, openai.APIConnectionError)) or has(r"timed out", r"\btimeout\b"):
+        return "連線 OpenAI 逾時或連不上，請確認網路後再試"
     return msg[:300]
 
 

@@ -45,3 +45,45 @@ def test_prompts_per_language():
     # carry prompt 已停用（實測會惡化 CER 與速度）
     assert build_carry_prompt(info, "彈性, 需求", "zh") == ""
     assert build_carry_prompt({}, "", "en") == ""
+
+
+def test_cancel_stops_pending_retry_requests(monkeypatch):
+    """取消後，其他執行緒中尚未送出的補翻請求不能再送（避免多花錢）。"""
+    import threading
+    import types
+
+    import pytest
+
+    import translate
+    from errors import Cancelled
+
+    calls, go, b_started = [], threading.Event(), threading.Event()
+
+    class FakeResponses:
+        def parse(self, input, **kw):
+            batch_b = "\n10\t" in input or input.split("要翻譯的字幕：\n")[1].startswith("10\t")
+            calls.append("B" if batch_b else "A")
+            if batch_b:
+                b_started.set()
+                go.wait(5)  # B 第一次請求卡住，等主執行緒取消後才回來（並且故意漏翻 → 會想補翻）
+                lines = []
+            else:
+                b_started.wait(5)  # 確保 B 的第一次請求已送出，A 才回來觸發取消
+                lines = [types.SimpleNamespace(i=i, zh="中文") for i in range(10)]
+            return types.SimpleNamespace(output_parsed=types.SimpleNamespace(lines=lines),
+                                         usage=types.SimpleNamespace(input_tokens=1, output_tokens=1))
+
+    monkeypatch.setattr(translate, "OpenAI", lambda: types.SimpleNamespace(responses=FakeResponses()))
+    monkeypatch.setattr(translate, "CHUNK", 10)
+    monkeypatch.setattr(translate, "WORKERS", 2)
+    segs = [{"start": float(i), "end": i + 0.9, "text": f"sentence {i}."} for i in range(20)]
+
+    def prog(p):
+        raise Cancelled()
+
+    with pytest.raises(Cancelled):
+        translate.translate_segments(segs, "", prog, "en")
+    go.set()
+    import time
+    time.sleep(0.3)
+    assert calls.count("B") == 1, calls  # B 的補翻沒有送出

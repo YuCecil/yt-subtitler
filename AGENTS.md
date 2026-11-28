@@ -20,9 +20,11 @@ Chrome 擴充功能 (extension/)
    ├─ 2. 語音辨識 (server/asr.py)
    │     ├─ fast 模式：mlx-community/whisper-large-v3-turbo
    │     └─ accurate 模式（雙軌）：
-   │          軌 1：Qwen3-ASR-1.7B-bf16（3 分鐘分段聽寫，完成即釋放記憶體）
-   │          軌 2：whisper-small-mlx（詞級時間軸）
-   │          對齊：server/align.py（Unicode 詞級錨點對齊 + 長靜音保護 + 單調去重疊）
+   │          ① whisper-small-mlx 先跑全片（詞級時間軸、信心值）
+   │          ② align.choose_chunk_ranges()：在約 180 秒附近「最大的詞間停頓」切段（不在詞中間硬切）
+   │          ③ Qwen3-ASR-1.7B-bf16 逐段聽寫（逐段讀檔；context 只帶使用者手動術語；完成即釋放記憶體）
+   │          ④ server/align.py：Unicode 詞級錨點對齊 + 長靜音保護 + 段落內時間壓回邊界（不丟字）
+   │             → append_monotonic() 跨段落單調合併（不丟句）→ replace_music_spans() 音樂區段
    │          （不支援語種或未安裝 qwen3-asr-mlx 時自動降級 whisper-large-v3-mlx）
    ├─ 3. 後處理 (server/postprocess.py)
    │     單句幻覺過濾 → 音樂偵測（♪ 音樂 ♪）→ 解碼失控碎片移除 → s2tw 繁簡字型轉換 → 短句切分
@@ -48,7 +50,7 @@ Chrome 擴充功能 (extension/)
 | `server/asr.py` | MLX 模型載入、語言偵測、Whisper 與 Qwen3 雙軌轉錄 | **唯一直接操作 GPU/MLX 的模組** |
 | `server/align.py` | Qwen3 文字斷句與 Whisper 詞級時間軸對齊 | **純邏輯、不碰 GPU**，有完整單元測試 |
 | `server/postprocess.py` | 幻覺過濾、解碼失控碎片清除、音樂偵測、斷句 | **純邏輯、不碰 GPU**，有完整單元測試 |
-| `server/prompts.py` | Whisper 極簡提示詞與 OpenAI 課程背景組合 | **純邏輯**，有單元測試 |
+| `server/prompts.py` | Whisper 極簡提示詞、Qwen3 術語 context、OpenAI 課程背景組合 | **純邏輯**，有單元測試 |
 | `server/languages.py` | 多語種斷句長度、允許文字範圍、常見幻覺清單 | 預設支援 ~100 種語言 |
 | `server/correct.py` | OpenAI 中文校對與 `merge_fix` 防護邏輯 | 含 `extract_known_terms()` 術語放行 |
 | `server/translate.py` | OpenAI 外語翻譯（先合併語意句再翻譯切回） | 支援雙語顯示 |
@@ -61,7 +63,7 @@ Chrome 擴充功能 (extension/)
 | `extension/content.js` / `.css` | YouTube 播放器字幕疊加、控制面板、快捷鍵 | 掛載於 `#movie_player` |
 | `extension/popup.*` | 工具列彈出視窗 | 顯示伺服器狀態、進行中工作、快速開管理頁 |
 | `extension/manager.*` | 字幕管理頁 | 搜尋、排序、批次下載 SRT/TXT、刪除 |
-| `tests/` | `pytest` 回歸測試套件（62 項測試） | 變更邏輯必須補測試並全數通過 |
+| `tests/` | `pytest` 回歸測試套件（項目數以 `./ytsub test` 輸出為準） | 變更邏輯必須補測試並全數通過 |
 | `start.sh` | 伺服器實際啟動入口（`ytsub` 與 LaunchAgent 呼叫） | 檢查 `updater.py --if-stale` 後 `exec` 啟動 |
 | `ytsub` | 伺服器管理 CLI（**zsh 腳本**） | `start / stop / restart / status / logs / update / service / test` |
 | `install.sh` | Apple Silicon Mac 一鍵安裝腳本（**zsh 腳本**） | 檢查 `arm64`、裝 `ffmpeg/deno/uv` 與 `.venv` |
@@ -82,7 +84,10 @@ Chrome 擴充功能 (extension/)
 4. **`127.0.0.1:8765` 硬編碼於 5 個檔案**：
    - 若要變更 Port，必須同步修改：`server/config.py`、`extension/manifest.json`、`extension/background.js`、`extension/popup.js`、`extension/manager.js`（及 `ytsub` 的 `URL` 變數）。
 5. **自動化測試覆蓋邊界**：
-   - 純邏輯模組（`align`、`postprocess`、`correct`、`translate`、`prompts`）有完整單元測試；`server.py`、`jobs.py`、`media.py`、`asr.py` 與 `extension/` 尚未完整覆蓋單元測試，修改後務必以本機伺服器或端對端腳本實測驗證。
+   - 純邏輯模組（`align`、`postprocess`、`correct`、`translate`、`prompts`）有完整單元測試。
+   - `asr.transcribe_qwen3_aligned()` 以假模型做流程測試（`tests/test_asr_pipeline.py`：跨段落不丟句、停頓處切段、context 轉送、取消時釋放模型）；`jobs.py` 的取消／錯誤訊息（`tests/test_jobs.py`）與 `server.py` 的來源檢查（`tests/test_server.py`）也有測試。
+   - 真實模型品質、`media.py` 與 `extension/` 沒有自動化測試，修改後務必以本機伺服器或端對端腳本實測驗證。
+   - 會匯入 `asr`／`jobs`／`server`（因而匯入 `mlx`）的測試檔，在沒有 Metal 的環境會整檔自動 skip，不會收集失敗。
 6. **一般開發任務 vs 本地 `.agents/skills/`**：
    - 本機開發環境可能存在已被 `.gitignore` 排除的 `.agents/skills/`（如個人轉字幕工作流技能），該類技能有其獨立規範；進行本專案程式碼開發與維護時，以本 `AGENTS.md` 為準。
 
@@ -95,7 +100,7 @@ Chrome 擴充功能 (extension/)
 1. **禁止加回 `carry` prompt 注入**（`server/prompts.py`, `server/asr.py`）
    - 在 `condition_on_previous_text=False` 下強行於每個 30 秒視窗注入標題／術語會干擾解碼器，實測會讓 CER 惡化且推論變慢約 21%。`build_carry_prompt()` 保留函式簽名但固定回傳 `""`。
 2. **禁止將影片長說明／章節塞入 ASR 提示詞或 Context**
-   - 無論 Whisper 或 Qwen3-ASR，塞入冗長標題與說明文字都會降低辨識率。ASR 階段保持乾淨（Whisper 僅保留簡短風格句與手動術語；Qwen3-ASR 不塞長 Context），將完整的影片標題、章節、說明留給 `correct.py` 校正階段使用。
+   - 無論 Whisper 或 Qwen3-ASR，塞入冗長標題與說明文字都會降低辨識率。ASR 階段保持乾淨：Whisper 僅保留簡短風格句與手動術語（`build_prompt`）；Qwen3-ASR 的 `context` 只放使用者手動填的術語（`build_qwen_context`，上限 200 字，沒填就不帶），將完整的影片標題、章節、說明留給 `correct.py` 校正階段使用。
 3. **禁止使用 `afftdn` / `lowpass` 過度降噪**（`server/config.py`）
    - `afftdn` 會削掉氣音、清輔音與英文詞尾（實測導致漏字）。維持輕量 `AUDIO_FILTER = "highpass=f=80,dynaudnorm"`。
 4. **中文簡轉繁使用 `OpenCC("s2tw")`，不可改回 `s2twp`**（`server/postprocess.py`, `server/align.py`）
@@ -104,13 +109,22 @@ Chrome 擴充功能 (extension/)
    - 開啟會導致靜音區重複鬼打牆且整體 CER 上升。
 6. **多語種對齊與 `words` 時間戳一致性**（`server/align.py`, `server/asr.py`）
    - `norm_chars()` 必須保留所有 Unicode 文數字元（`[\W_]+` 過濾），且僅在 `lang == "zh"` 時做簡轉繁，確保韓文、日文假名、泰文與歐洲語言正常對齊。
-   - 下游 `postprocess.split_segment()` 直接讀取 `seg["words"]` 時間戳；凡調整 `seg["start"]` / `seg["end"]`（包含跨 180 秒 chunk 邊界防重疊修正）都**必須同步重算 `words`**。
+   - 下游 `postprocess.split_segment()` 直接讀取 `seg["words"]` 時間戳；凡調整 `seg["start"]` / `seg["end"]`（包含跨 chunk 邊界防重疊修正）都**必須同步重算 `words`**。
+   - **不可丟句**：`_finalize_aligned()` 必須把句子壓回 `[offset, offset+dur]`，時間不夠時把放不下的句子文字併進前一句；跨段落合併一律用 `align.append_monotonic()`（只調時間、不刪句）。曾有版本用 `continue` 丟掉重疊句，導致段落開頭整句消失。
+   - **不可在詞中間切段**：Qwen 的段落邊界由 `align.choose_chunk_ranges()` 依 Whisper 詞間停頓決定。固定每 180 秒硬切實測會把「梯度下降」切成「基／度想象」。
    - `_slice_whisper_window()` 若遇到原 `words` 非空但切片後全部落在視窗外的段落，必須跳過，不可留下 `words=[]` 導致整句全文被塞入邊界殘片。
 7. **`correct.py` 術語放行不可放寬停用詞或跨行搬字**
-   - `extract_known_terms()` 對 2 字母詞僅收錄全大寫縮寫（如 `AI`, `ML`），並展開含連字號術語（如 `Fine-tuning`, `GPT-4o`），確保不誤放 `in/of/to/is` 等普通詞彙，也不放行跨行搬字（如 `ind → individual`）。
+   - `extract_known_terms()` **只讀 context 的「標題：」與「（使用者提供的）術語：」兩行**，不讀影片說明與章節（說明裡的 see/more/channel 等一般字會變成繞過拼音防護的通道）；並排除 `_EN_STOP`（功能詞＋ Lecture/Introduction 等課程標題泛用字）。
+   - 2 字母詞僅收錄全大寫縮寫（如 `AI`, `ML`），並展開含連字號術語（如 `Fine-tuning`, `GPT-4o`）。
+   - 放行時仍檢查長度：英文→術語不可長度暴增（擋 `ind → individual`）；中文→術語要求中文字數 ≈ 術語音節數（`_syllables`，例：硬背定 → Embedding 3≈3）。
 8. **GPU 記憶體與取消安全**
    - Qwen3-ASR 執行階段必須在 `try...finally` 內呼叫 `qwen_model.close()` 與 `mx.clear_cache()`，避免 3.5GB+ 權重殘留。
-   - OpenAI 併發執行緒池（`correct.py`、`translate.py`）遇到 `Cancelled` 必須立即呼叫 `pool.shutdown(wait=False, cancel_futures=True)`，避免繼續送出未執行的計費請求。
+   - OpenAI 併發執行緒池（`correct.py`、`translate.py`）遇到 `Cancelled` 必須立即設 `stop` 事件並呼叫 `pool.shutdown(wait=False, cancel_futures=True)`；每次送請求（含翻譯的補翻）前都檢查 `stop`，避免取消後繼續送出計費請求（已在送的請求無法中止）。
+   - 等 GPU（`jobs._gpu`）時用 `acquire(timeout=1)` 迴圈檢查取消，不可改回 `with _gpu:`（排隊中按取消會卡到前一部轉完）。
+   - 按下取消後 `jobs._set()` 不再覆寫 `stage`（維持「取消中」，見第 5 節字串耦合），只有 `_guard` 結束時帶 `cancel=False` 才改成「已取消」；asr 的階段回報一律用 `jobs._stage(vid)`。
+9. **Qwen 句子的固定信心值 `align.QWEN_LOGPROB = -0.1`（隱性耦合）**
+   - Qwen3-ASR 不提供逐句信心值。`postprocess.is_hallucination`（`< -1.2` 丟句）與 `detect_music`（`< -0.35` 才可能算音樂）都讀 `avg_logprob`，改這個值會讓 Qwen 句子被誤刪或誤判成音樂。
+   - 因此高準確度模式的音樂由 `align.replace_music_spans()` 處理：Whisper 判定為音樂，**且** Qwen 那段文字重複率 ≥ `MUSIC_SPAN_REPEAT` 或每秒不到 1 字，兩邊都同意才把該段換回 Whisper 原始低信心句，交給 `postprocess` 標成「♪ 音樂 ♪」。門檻是依 turbo 的實測值訂的，whisper-small 上尚未用真實歌曲量化驗證。
 
 ---
 
@@ -119,6 +133,7 @@ Chrome 擴充功能 (extension/)
 1. **MV3 通訊代理規則（必看）**：
    - `content.js` 運行於 `https://www.youtube.com/*`，**嚴禁直接呼叫 `fetch("http://127.0.0.1:8765/...")`**（會遭 YouTube CSP 與瀏覽器混合內容限制阻擋），必須透過 `chrome.runtime.sendMessage({ type: "api", path, method, body })` 經 `background.js` 轉發。
    - `popup.js` 與 `manager.js` 為擴充功能自身頁面，直接 `fetch`。
+   - **伺服器不回 CORS header**：`server.request_allowed()` 只接受沒有 `Origin`（curl、`ytsub`）或 `chrome-extension://` 來源、且 `Host` 為 `127.0.0.1:8765`／`localhost:8765` 的請求，其餘一律 `403`（含 `OPTIONS` 預檢）。擴充功能靠 `host_permissions` 免 CORS；**不可加回 `Access-Control-Allow-Origin: *`**，否則任何網頁都能觸發轉錄、花 OpenAI 額度或刪字幕。
    - `background.js` 回應解析為 JSON（失敗時退回 `{}`），勿透過它下載純文字 `.srt`（前端 SRT 匯出皆由 `GET /subs/<id>` JSON 在瀏覽器端組裝，以便支援雙語／譯文）。
 2. **YouTube SPA 導航與播放器掛載**：
    - 透過 `yt-navigate-finish` 事件偵測換片，僅在 `/watch?v=...` 啟用（不處理 `/shorts/`）。
@@ -151,12 +166,15 @@ Chrome 擴充功能 (extension/)
   "quality": "fast | accurate",
   "language": "zh | en | ja | ...",
   "prompt": "使用者補充術語",
-  "whisperPrompt": "ASR 實際使用的 initial_prompt",
+  "whisperPrompt": "ASR 實際收到的提示：Whisper 為 initial_prompt；Qwen3 為使用者術語 context（沒填為空字串）",
   "context": "給 OpenAI 校正/翻譯的完整課程背景",
   "segments": [{"start": 1.2, "end": 4.5, "text": "...", "music": true}],
   "rawSegments": [{"start": 1.2, "end": 4.5, "text": "..."}],
-  "corrected": {"model": "gpt-6-luna", "changed": 12, "input_tokens": 0, "output_tokens": 0},
-  "translation": {"model": "gpt-6-luna", "cues": [...], "lines": [...]},
+  "corrected": {"model": "gpt-6-luna", "changed": 12, "input_tokens": 0, "output_tokens": 0,
+                "failed_batches": 0, "rejected": [{"i": 3, "from": "...", "to": "...", "kept": "..."}]},
+  "translation": {"model": "gpt-6-luna", "cues": [{"start": 0, "end": 1, "src": "...", "text": "...", "music": true}],
+                  "lines": [{"start": 0, "end": 1, "text": "..."}],
+                  "input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "missing": 0},
   "createdAt": 1700000000,
   "updatedAt": 1700000000
 }
@@ -185,9 +203,9 @@ Chrome 擴充功能 (extension/)
 # 1. 完整回歸測試（需要可存取 Apple Metal GPU 的環境；若缺 pytest 會自動安裝 requirements-dev.txt）
 ./ytsub test
 
-# 2. 無 GPU / 沙盒環境僅跑純邏輯測試（align / postprocess / correct / prompts / translate）
-#    （test_updater.py 會匯入 jobs -> asr -> mlx.core，在無 Metal 沙盒環境下收集會報錯）
-server/.venv/bin/python -m pytest tests --ignore=tests/test_updater.py -p no:cacheprovider -q
+# 2. 無 GPU / 沙盒環境：同一個指令即可，需要 mlx 的測試檔（test_asr_pipeline / test_jobs / test_server /
+#    test_updater）會整檔自動 skip，只跑純邏輯測試
+server/.venv/bin/python -m pytest tests -p no:cacheprovider -q
 ```
 
 ### 修改後驗證檢查表
@@ -199,7 +217,7 @@ server/.venv/bin/python -m pytest tests --ignore=tests/test_updater.py -p no:cac
 
 ## 8. HTTP API 契約（`127.0.0.1:8765`）
 
-錯誤回應統一回傳 `{"error": "中文說明"}`（狀態碼 `400` / `404` / `409`）；成功回應 `200` 或非同步接受 `202`。
+錯誤回應統一回傳 `{"error": "中文說明"}`（狀態碼 `400` / `403` / `404` / `409`；`403` = 來源不是擴充功能或本機，見第 5 節）；成功回應 `200` 或非同步接受 `202`。
 
 | 方法與路徑 | 用途與關鍵回應 |
 |---|---|

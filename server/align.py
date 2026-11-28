@@ -119,31 +119,67 @@ def make_words(text: str, st: float, ed: float) -> list[dict]:
     ]
 
 
-def _finalize_aligned(aligned: list[dict], max_end: float) -> list[dict]:
-    """保證時間軸嚴格單調遞增無重疊，且每句都有正長度並同步生成 words。"""
+MIN_SEG = 0.15  # 對齊後每句最短顯示秒數
+
+# Qwen3-ASR 不提供逐句信心值，對齊後的句子一律給這個「高信心」值。
+# 下游耦合：postprocess.is_hallucination（lp < -1.2 整句丟棄）與 detect_music（lp < -0.35 才可能算音樂）
+# 都會讀 avg_logprob；改這個值會讓 Qwen 句子被誤刪或誤判成音樂。音樂改由 replace_music_spans() 處理。
+QWEN_LOGPROB = -0.1
+
+
+def _joiner(lang: str) -> str:
+    return " " if languages.profile(lang).spaced else ""
+
+
+def _finalize_aligned(aligned: list[dict], max_end: float, lang: str = "zh", min_start: float = 0.0) -> list[dict]:
+    """保證時間軸單調無重疊、每句都落在 [min_start, max_end] 內，並同步生成 words。
+
+    時間不夠分時（例如段落尾端擠了多句），把放不下的句子文字併進前一句，絕不丟字、也不超出段落邊界。"""
     if not aligned:
         return []
-    for i in range(1, len(aligned)):
-        if aligned[i]["start"] < aligned[i - 1]["end"]:
-            mid = round((aligned[i - 1]["end"] + aligned[i]["start"]) / 2, 2)
-            aligned[i - 1]["end"] = round(max(aligned[i - 1]["start"] + 0.1, mid), 2)
-            aligned[i]["start"] = aligned[i - 1]["end"]
-        if aligned[i]["end"] <= aligned[i]["start"]:
-            aligned[i]["end"] = round(max(aligned[i]["start"] + 0.15, min(max_end, aligned[i]["start"] + 0.3)), 2)
-
+    segs = [dict(s) for s in aligned]
+    # 第一輪（往後）：重疊時取中點分開，並保證每句有正長度
+    for i in range(1, len(segs)):
+        p, c = segs[i - 1], segs[i]
+        if c["start"] < p["end"]:
+            mid = round((p["end"] + c["start"]) / 2, 2)
+            p["end"] = round(max(p["start"] + 0.1, mid), 2)
+            c["start"] = p["end"]
+        if c["end"] <= c["start"]:
+            c["end"] = round(c["start"] + 0.3, 2)
+    # 第二輪（往前）：從段落結尾往回收，超出邊界的部分壓回來；壓不下就併句
+    sep = _joiner(lang)
+    limit = max_end
+    i = len(segs) - 1
+    while i >= 0:
+        s = segs[i]
+        s["end"] = round(min(s["end"], limit), 2)
+        s["start"] = round(max(min_start, min(s["start"], s["end"] - MIN_SEG)), 2)
+        if i > 0 and s["start"] < segs[i - 1]["start"] + MIN_SEG:
+            prev = segs[i - 1]
+            prev["text"] = prev["text"].rstrip() + sep + s["text"].lstrip()
+            prev["end"] = s["end"]
+            limit = s["end"]
+            del segs[i]
+            i -= 1
+            continue
+        limit = s["start"]
+        i -= 1
+    for s in segs:
+        s["end"] = max(s["end"], s["start"])  # 極短段落（< MIN_SEG）時允許短於 MIN_SEG，但不倒退
     return [
         {
             "start": s["start"],
             "end": s["end"],
             "text": s["text"],
-            "avg_logprob": -0.1,
+            "avg_logprob": QWEN_LOGPROB,
             "words": make_words(s["text"], s["start"], s["end"]),
         }
-        for s in aligned
+        for s in segs
     ]
 
 
-def _proportional_fallback(texts: list[str], spans: list[tuple[int, int]], total_c: int, dur: float, offset: float) -> list[dict]:
+def _proportional_fallback(texts, spans, total_c, dur, offset, lang="zh") -> list[dict]:
     """當 Whisper 沒有足夠錨點時，按字數比例分配時間並保持單調無重疊。"""
     aligned = []
     denom = max(1, total_c)
@@ -152,10 +188,95 @@ def _proportional_fallback(texts: list[str], spans: list[tuple[int, int]], total
             continue
         st = round(offset + dur * (s_idx / denom), 2)
         ed = round(offset + dur * (e_idx / denom), 2)
-        if ed <= st:
-            ed = round(min(offset + dur, st + 0.25), 2)
         aligned.append({"start": st, "end": max(st + 0.1, ed), "text": t})
-    return _finalize_aligned(aligned, offset + dur)
+    return _finalize_aligned(aligned, offset + dur, lang, min_start=offset)
+
+
+def append_monotonic(merged: list[dict], segs: list[dict]) -> list[dict]:
+    """把新的一批句子接到 merged 後面，保證時間單調無重疊；絕不丟句（只調整時間並重算 words）。"""
+    for s in segs:
+        s = dict(s)
+        if merged and s["start"] < merged[-1]["end"]:
+            prev = merged[-1]
+            if s["start"] >= prev["start"] + MIN_SEG:
+                prev["end"] = round(s["start"], 2)  # 前一句還有空間：縮短前一句
+                prev["words"] = make_words(prev["text"], prev["start"], prev["end"])
+            else:
+                s["start"] = prev["end"]  # 沒空間：這句往後挪
+                s["end"] = round(max(s["end"], s["start"] + MIN_SEG), 2)
+                s["words"] = make_words(s["text"], s["start"], s["end"])
+        merged.append(s)
+    return merged
+
+
+def _word_spans(w_segments: list[dict]) -> list[tuple[float, float]]:
+    out = []
+    for seg in w_segments:
+        items = seg.get("words") or [{"start": seg["start"], "end": seg["end"]}]
+        out.extend((float(w["start"]), float(w["end"])) for w in items)
+    return sorted(out)
+
+
+def choose_chunk_ranges(w_segments: list[dict], total: float, target: float = 180.0,
+                        lo: float = 0.8, hi: float = 1.15) -> list[tuple[float, float]]:
+    """依 Whisper 詞級時間軸，在每段約 target 秒附近「最大的詞間空檔」切開，避免把一個詞切成兩半。
+
+    每段長度落在 [target*lo, target*hi]；該範圍完全沒講話時直接切在 target。"""
+    if total <= 0:
+        return []
+    words = _word_spans(w_segments) + [(total, total)]  # 結尾哨兵：最後一個詞之後的靜音也能當切點
+    ranges, a = [], 0.0
+    while total - a > target * hi:
+        w_lo, w_hi = a + target * lo, a + target * hi
+        best_cut, best_gap = a + target, -1.0
+        prev_end = None
+        for ws, we in words:
+            # 空檔 [prev_end, ws] 和搜尋範圍有交集就是候選，切在交集內最接近空檔中點的位置
+            if prev_end is not None and ws > prev_end:
+                g0, g1 = max(prev_end, w_lo), min(ws, w_hi)
+                if g0 <= g1 and ws - prev_end > best_gap:
+                    best_gap = ws - prev_end
+                    best_cut = min(max((prev_end + ws) / 2, g0), g1)
+            prev_end = we if prev_end is None else max(prev_end, we)
+            if ws > w_hi:
+                break
+        ranges.append((a, best_cut))
+        a = best_cut
+    ranges.append((a, total))
+    return ranges
+
+
+def replace_music_spans(qwen_segs: list[dict], w_segments: list[dict], lang: str = "zh") -> list[dict]:
+    """高準確度模式的音樂處理：Qwen 句子沒有信心值，postprocess 認不出歌曲。
+
+    用 Whisper（有 avg_logprob）判斷音樂區段，且 Qwen 那段的文字也要像歌（副歌重複）或幾乎沒字，
+    兩邊都同意才把該區段的 Qwen 句子換成 Whisper 原始低信心句，交給 postprocess.detect_music 標成「♪ 音樂 ♪」。"""
+    import postprocess as pp  # 延遲匯入：postprocess 不依賴 align，避免循環
+
+    if not w_segments:
+        return qwen_segs
+    flags = pp.detect_music(w_segments)
+    spans: list[list[float]] = []
+    for s, f in zip(w_segments, flags):
+        if not f:
+            continue
+        if spans and s["start"] - spans[-1][1] < pp.MUSIC_MERGE_GAP:
+            spans[-1][1] = max(spans[-1][1], s["end"])
+        else:
+            spans.append([s["start"], s["end"]])
+    mid = lambda s: (s["start"] + s["end"]) / 2
+    confirmed = []
+    for a, b in spans:
+        texts = [q["text"] for q in qwen_segs if a <= mid(q) <= b]
+        density = sum(len(norm_chars(t, lang)) for t in texts) / max(1.0, b - a)
+        if density < 1.0 or pp._repeat_ratio(texts) >= pp.MUSIC_SPAN_REPEAT:
+            confirmed.append((a, b))
+    if not confirmed:
+        return qwen_segs
+    inside = lambda s: any(a <= mid(s) <= b for a, b in confirmed)
+    combined = [q for q in qwen_segs if not inside(q)] + [dict(w) for w in w_segments if inside(w)]
+    combined.sort(key=lambda s: s["start"])
+    return append_monotonic([], combined)
 
 
 def align_texts_to_whisper(
@@ -182,7 +303,7 @@ def align_texts_to_whisper(
         return []
 
     if len(w_str) < 5:
-        return _proportional_fallback(texts, spans, len(g_str), dur, offset)
+        return _proportional_fallback(texts, spans, len(g_str), dur, offset, lang)
 
     matcher = difflib.SequenceMatcher(None, g_str, w_str, autojunk=False)
     anchors_g, anchors_ts, anchors_te = [], [], []
@@ -195,7 +316,7 @@ def align_texts_to_whisper(
             anchors_te.append(w_ends[block.b + k])
 
     if len(anchors_g) < 3:
-        return _proportional_fallback(texts, spans, len(g_str), dur, offset)
+        return _proportional_fallback(texts, spans, len(g_str), dur, offset, lang)
 
     anchor_set = set(anchors_g)
 
@@ -242,4 +363,4 @@ def align_texts_to_whisper(
         ed = max(st + 0.15, min(ed, dur))
         aligned.append({"start": round(offset + st, 2), "end": round(offset + ed, 2), "text": t})
 
-    return _finalize_aligned(aligned, offset + dur)
+    return _finalize_aligned(aligned, offset + dur, lang, min_start=offset)

@@ -4,16 +4,28 @@ import re
 import languages
 
 
+QWEN_CONTEXT_CHARS = 200
+
+
+def _clean_terms(user_prompt):
+    return re.sub(r"https?://\S+|\S+@\S+|#\S+", " ", user_prompt or "").strip()
+
+
 def build_prompt(info, user_prompt, lang):
     """Whisper 第一個片段的極簡提示：語言風格句（＋使用者手動填的術語）。
     實測塞入長標題、章節或影片說明會干擾解碼器、增加漏字與幻覺，改留給 AI 校正階段使用。"""
     p = languages.profile(lang)
     head = p.base_prompt
-    if user_prompt and user_prompt.strip():
-        clean_terms = re.sub(r"https?://\S+|\S+@\S+|#\S+", " ", user_prompt).strip()
-        if clean_terms:
-            head += p.terms.format(clean_terms)
+    clean_terms = _clean_terms(user_prompt)
+    if clean_terms:
+        head += p.terms.format(clean_terms)
     return head[: p.prompt_chars]
+
+
+def build_qwen_context(user_prompt):
+    """Qwen3-ASR 的 context：只放使用者手動填的短術語（沒填就是空字串＝不帶 context）。
+    刻意不放影片標題／說明（見 AGENTS.md 第 4 節原則 #2）。"""
+    return _clean_terms(user_prompt)[:QWEN_CONTEXT_CHARS]
 
 
 def build_carry_prompt(info, user_prompt, lang):

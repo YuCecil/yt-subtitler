@@ -39,7 +39,7 @@ cd ~/yt-subtitler
 
 點 Chrome 工具列上的擴充功能圖示，可以看到伺服器狀態、處理進度和所有轉好的影片。
 
-**提高辨識率**：在「製作設定」填課程術語或人名（例如「梯度下降, Transformer, 李宏毅」）。影片標題和說明會在 AI 校正／翻譯階段自動帶入。
+**提高辨識率**：在「製作設定」填課程術語或人名（例如「梯度下降, Transformer, 李宏毅」），快速與高準確度模式的語音辨識都會參考。影片標題和說明只在 AI 校正／翻譯階段自動帶入（放進語音辨識反而會降低準確度）。
 
 **按鈕說明**
 
@@ -94,7 +94,7 @@ YouTube 頁面（extension/）
    │  按「產生字幕」
    ▼
 本機伺服器 127.0.0.1:8765（server/）
-   yt-dlp 下載音訊 → ffmpeg 輕量前處理 → 偵測語言 → MLX 轉錄（Whisper 或 Qwen3-ASR 雙軌對齊）
+   yt-dlp 下載音訊 → ffmpeg 輕量前處理 → 偵測語言 → MLX 轉錄（Whisper，或 whisper-small 時間軸＋在停頓處分段的 Qwen3-ASR 雙軌對齊）
    → 過濾幻覺／音樂／雜音碎片 → 切成字幕短句
    → OpenAI 校正（中文）或翻譯（外語）
    → cache/<id>.json（字幕）＋ cache/<id>.raw.json（原始辨識結果，重新整理用）
@@ -102,7 +102,7 @@ YouTube 頁面（extension/）
 
 | 檔案 | 內容 |
 |---|---|
-| `server/server.py` | HTTP API |
+| `server/server.py` | HTTP API（只接受擴充功能與本機的請求） |
 | `server/jobs.py` | 工作排程、取消、字幕檔讀寫 |
 | `server/config.py` / `errors.py` | 設定與共用例外 |
 | `server/media.py` | 下載與輕量音訊前處理 |

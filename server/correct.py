@@ -2,11 +2,14 @@
 import difflib
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from openai import OpenAI
 from pydantic import BaseModel
 from pypinyin import Style, lazy_pinyin, pinyin
+
+from errors import Cancelled
 
 
 def model():
@@ -85,19 +88,34 @@ def _cjk_sound_sim(a, b):
 # 英數以整個單字為單位，中文以字為單位，避免把 Column 拆成單一字母比對
 TOKEN = re.compile(r"[A-Za-z0-9]+|[\u3400-\u9fff]|\s+|.", re.S)
 CJK = re.compile(r"^[\u3400-\u9fff]+$")
-_EN_STOP = {
-    "the", "and", "for", "with", "from", "this", "that", "are", "was", "were",
-    "have", "has", "not", "you", "your", "into", "about", "what", "how", "why",
-    "can", "will", "all", "one", "two", "use", "using", "http", "https", "www",
-}
+# 不當成「已知術語」的英文字：一般功能詞＋課程標題常見的泛用字（Lecture、Introduction…）。
+# 這些字若被放行，AI 就能把任意中文詞改成它們而繞過拼音防護。
+_EN_STOP = set("""
+a an the and or but nor so yet for with from into onto about above after again against all also am any are
+as at be been before being below between both by can could did do does doing down during each few further
+get got had has have having he her here hers him his how i if in is it its just me more most my no not now
+of off on once only other our ours out over own same see she should some such than that their them then
+there these they this those through to too under until up very was we were what when where which while
+who whom why will would you your yours one two three four five use using used new via vs etc
+http https www com net org html
+lecture lectures introduction intro chapter part week lesson class course courses video videos episode
+unit session final midterm exam review overview basic basics tutorial live demo note notes slide slides
+homework quiz semester spring fall summer winter university college school student students teacher
+professor online free full guide please subscribe channel like follow link links watch today day
+""".split())
+
+_SECTION_RE = re.compile(r"^(標題|術語|使用者提供的術語)[:：]\s*(.*)$")
 
 
 def extract_known_terms(context: str) -> set[str]:
-    """從課程標題、術語提示與章節提取已知英文專有名詞（小寫集合），供校正防護放行。"""
+    """從課程標題與使用者手動術語提取已知英文專有名詞（小寫集合），供校正防護放行。
+
+    只看 context 中「標題：」與「（使用者提供的）術語：」兩行；影片說明、章節雜訊多，不收。"""
     if not context:
         return set()
+    src = " ".join(m.group(2) for m in (_SECTION_RE.match(ln.strip()) for ln in context.splitlines()) if m)
     terms = set()
-    for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{1,}", context):
+    for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{1,}", src):
         parts = [w.replace("-", "")] + (w.split("-") if "-" in w else [])
         for p in parts:
             if len(p) < 2:
@@ -111,6 +129,25 @@ def extract_known_terms(context: str) -> set[str]:
     return terms
 
 
+def _syllables(word: str) -> int:
+    """英文術語大約念幾個音節：全大寫縮寫逐字母念（RAG = 3），其餘數母音群（Embedding = 3）。"""
+    if word.isupper() or not re.search(r"[aeiouy]", word.lower()):
+        return len(word)
+    return len(re.findall(r"[aeiouy]+", word.lower()))
+
+
+def _known_term_ok(ka: str, kb: str, known_terms) -> bool:
+    """已知術語放行：仍要求長度／音節對得上，避免「看 → see」「ind → individual」這類改寫或跨行搬字。"""
+    if not known_terms or kb.lower() not in known_terms:
+        return False
+    n_cjk = len(re.findall(r"[\u3400-\u9fff]", ka))
+    if n_cjk:  # 中文聽成英文術語（硬背定 → Embedding）：中文字數 ≈ 術語音節數
+        n = n_cjk + len(re.findall(r"[A-Za-z0-9]+", ka))
+        return abs(n - _syllables(kb)) <= 1
+    # 英文 → 英文術語（Web → RAG、Division → Diffusion）：長度不可暴增／暴減
+    return max(len(ka), len(kb)) <= 1.6 * min(len(ka), len(kb)) + 1
+
+
 def _chunk_ok(a, b, known_terms=None):
     """一處修改是否像「辨識錯誤的修正」：同音/近音替換、英文拼字修正、已知課程術語，或極小的增刪。"""
     ka, kb = re.sub(r"[\W_]", "", a), re.sub(r"[\W_]", "", b)
@@ -119,7 +156,7 @@ def _chunk_ok(a, b, known_terms=None):
     if not ka or not kb:  # 增刪：最多 1 個字（漏字/多字），擋掉刪詞與跨行搬字
         return len(ka + kb) <= 1
     # 已知課程英文專有名詞（如 WAG/Web → RAG、Division → Diffusion、硬背定 → Embedding）
-    if known_terms and kb.lower() in known_terms and len(ka) <= max(6, len(kb) + 4):
+    if _known_term_ok(ka, kb, known_terms):
         return True
     if CJK.match(ka) and CJK.match(kb):
         # 單字替換門檻放寬：口音或收音差時聲母韻母可能差很多（聖性→線性）
@@ -158,8 +195,11 @@ def correct_segments(segments, context, on_progress=None):
     fixed = list(texts)
     usage = {"input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "rejected": []}
     done = 0
+    stop = threading.Event()  # 取消後設起來：還沒送出的批次就不送
 
     def run(batch):
+        if stop.is_set():
+            raise Cancelled()
         a, b = batch
         before = "\n".join(texts[max(0, a - OVERLAP):a])
         after = "\n".join(texts[b:b + OVERLAP])
@@ -200,6 +240,7 @@ def correct_segments(segments, context, on_progress=None):
             if on_progress:
                 on_progress(done / len(batches))
     except BaseException:
+        stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         raise
     else:

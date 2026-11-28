@@ -168,82 +168,69 @@ def transcribe_qwen3_aligned(
     on_stage,
     log=print,
     chunk_sec=180,
+    context="",
 ):
-    """高準確度本機雙軌轉錄：Qwen3-ASR 聽寫文字 ＋ 輕量 Whisper 詞級時間軸對齊。"""
+    """高準確度本機雙軌轉錄：Qwen3-ASR 聽寫文字 ＋ 輕量 Whisper 詞級時間軸對齊。
+
+    順序：先跑輕量 Whisper 取得全片詞級時間軸 → 依時間軸在約 chunk_sec 秒附近的詞間空檔切段
+    （不在詞中間硬切）→ Qwen3 逐段聽寫 → 對齊、音樂區段處理、單調合併（不丟句）。
+    context：只放使用者手動填的短術語（prompts.build_qwen_context），不放影片標題／說明。"""
     import soundfile as sf
 
     if not qwen3_supports(lang):
         raise RuntimeError(f"Qwen3-ASR 不支援語言 {lang} 或未安裝 qwen3-asr-mlx")
 
-    samples, sr = sf.read(wav, dtype="float32")
-    if samples.ndim > 1:
-        samples = samples.mean(axis=1)
-    if len(samples) == 0 or not sr:
+    info = sf.info(wav)
+    sr, n_frames = info.samplerate, info.frames
+    if not n_frames or not sr:
         return []
+    total = n_frames / float(sr)
 
-    chunk_samples = int(chunk_sec * sr)
-    ranges = [(i, min(i + chunk_samples, len(samples))) for i in range(0, len(samples), chunk_samples)]
+    # 階段 1：輕量 Whisper 產出全片詞級時間軸（也提供切段點與音樂判斷所需的信心值）
+    on_stage("對齊詞級時間軸（首次下載對齊模型）" if not local_model_path(align_whisper_repo) else "對齊詞級時間軸")
+    align_path = ensure_model(align_whisper_repo)
+    w_all = run_whisper(wav, align_path, None, "", lang, on_progress=lambda p: on_progress(0.28 * p))
+    ranges = align.choose_chunk_ranges(w_all, total, target=chunk_sec)
     n_chunks = len(ranges)
     lang_name = _QWEN3_LANG_MAP[lang]
 
-    # 階段 1：Qwen3-ASR 逐段聽寫（不塞長 Context，實測 Clean CER 最低且零靜音幻覺）
+    # 階段 2：Qwen3-ASR 逐段聽寫（不塞影片標題／說明；只帶使用者手動術語）。逐段讀檔，不把整部音檔載入記憶體
     on_stage("載入高準確度模型" if local_model_path(qwen_repo) else "首次下載高準確度模型（約 3.5 GB）")
     qwen_path = local_model_path(qwen_repo) or snapshot_download(repo_id=qwen_repo)
     qwen_model = _Qwen3ASR.from_pretrained(qwen_path)
     chunk_texts: list[tuple[float, float, list[str]]] = []
     try:
         on_stage("高準確度聽寫中")
-        for idx, (s0, s1) in enumerate(ranges):
-            on_progress(0.70 * (idx / max(1, n_chunks)))
-            off = s0 / float(sr)
-            dur = (s1 - s0) / float(sr)
-            res = qwen_model.transcribe(samples[s0:s1], language=lang_name)
+        for idx, (t0, t1) in enumerate(ranges):
+            on_progress(0.28 + 0.70 * (idx / max(1, n_chunks)))
+            s0, s1 = int(round(t0 * sr)), min(n_frames, int(round(t1 * sr)))
+            samples, _ = sf.read(wav, start=s0, stop=s1, dtype="float32")
+            if samples.ndim > 1:
+                samples = samples.mean(axis=1)
+            off, dur = s0 / float(sr), (s1 - s0) / float(sr)
+            if len(samples) == 0:
+                continue
+            res = qwen_model.transcribe(samples, language=lang_name, context=context or None)
             txt = (res.text if hasattr(res, "text") else str(res)).strip()
-            sents = align.split_qwen_text(txt, lang)
-            chunk_texts.append((off, dur, sents))
-        on_progress(0.70)
+            chunk_texts.append((off, dur, align.split_qwen_text(txt, lang)))
+        on_progress(0.98)
     finally:
         qwen_model.close()
         mx.clear_cache()
 
-    # 階段 2：輕量 Whisper 產出全片詞級時間軸
-    on_stage("對齊詞級時間軸（載入對齊模型）" if not local_model_path(align_whisper_repo) else "對齊詞級時間軸")
-    align_path = ensure_model(align_whisper_repo)
-    w_all = run_whisper(
-        wav,
-        align_path,
-        None,
-        "",
-        lang,
-        on_progress=lambda p: on_progress(0.70 + 0.28 * p),
-    )
-
     # 階段 3：逐段繁簡統一詞級錨點對齊
     on_stage("合併對齊字幕")
-    merged: list[dict] = []
+    qwen_segs: list[dict] = []
     for off, dur, sents in chunk_texts:
-        local_w = _slice_whisper_window(w_all, off, off + dur)
         if not sents:
-            # 靜音或純音樂段：保留 Whisper 低信心原始段供 postprocess.detect_music() 標記 ♪ 音樂 ♪
-            for s in w_all:
-                if off <= s["start"] < off + dur and not is_hallucination(s, "", lang):
-                    if merged and s["start"] < merged[-1]["end"]:
-                        continue
-                    merged.append(dict(s))
+            # 靜音或純音樂段：保留 Whisper 原始段供 postprocess.detect_music() 標記 ♪ 音樂 ♪
+            keep = [dict(s) for s in w_all
+                    if off <= s["start"] < off + dur and not is_hallucination(s, "", lang)]
+            align.append_monotonic(qwen_segs, keep)
             continue
-        aligned = align.align_texts_to_whisper(sents, local_w, dur, offset=off, lang=lang)
-        for s in aligned:
-            if merged and s["start"] < merged[-1]["start"]:
-                continue
-            if merged and s["start"] < merged[-1]["end"]:
-                prev = merged[-1]
-                prev["end"] = round(max(prev["start"] + 0.1, s["start"]), 2)
-                prev["words"] = align.make_words(prev["text"], prev["start"], prev["end"])
-                if s["start"] < prev["end"]:
-                    s["start"] = prev["end"]
-                    s["end"] = round(max(s["start"] + 0.15, s["end"]), 2)
-                    s["words"] = align.make_words(s["text"], s["start"], s["end"])
-            merged.append(s)
+        local_w = _slice_whisper_window(w_all, off, off + dur)
+        align.append_monotonic(qwen_segs, align.align_texts_to_whisper(sents, local_w, dur, offset=off, lang=lang))
+    merged = align.replace_music_spans(qwen_segs, w_all, lang)
 
     on_progress(1.0)
     log(f"[qwen3] {n_chunks} 段聽寫對齊完成，共 {len(merged)} 句")

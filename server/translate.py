@@ -5,12 +5,14 @@
 """
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from openai import OpenAI
 from pydantic import BaseModel
 
 import languages
+from errors import Cancelled
 
 
 def model():
@@ -140,8 +142,11 @@ def translate_segments(segments, context, on_progress=None, lang=""):
             {"input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "missing": 0}
     usage = {"input_tokens": 0, "output_tokens": 0, "failed_batches": 0, "missing": 0}
     done = 0
+    stop = threading.Event()  # 取消後設起來：還沒送出的請求（含補翻）就不送
 
     def call(a, b, only=None):
+        if stop.is_set():
+            raise Cancelled()
         idx = only or [i for i in range(a, b) if not cues[i].get("music")]
         before = "\n".join(src[max(0, a - OVERLAP):a])
         after = "\n".join(src[b:b + OVERLAP])
@@ -181,6 +186,7 @@ def translate_segments(segments, context, on_progress=None, lang=""):
             if on_progress:
                 on_progress(done / len(batches))
     except BaseException:
+        stop.set()
         pool.shutdown(wait=False, cancel_futures=True)
         raise
     else:

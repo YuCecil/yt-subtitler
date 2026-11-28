@@ -29,6 +29,7 @@ def split_qwen_text(text: str, lang: str = "zh") -> list[str]:
     p = languages.profile(lang)
     if lang == "zh":
         text = _CC.convert(text)
+    text = languages.squash_cjk_spaces(text, lang)
 
     # 先依句號/問號/驚嘆號切開，過長再依逗號切，仍過長則依軟硬上限切
     chunks: list[str] = []

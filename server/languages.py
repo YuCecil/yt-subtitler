@@ -76,6 +76,18 @@ FOREIGN_SCRIPTS = {
 }
 
 
+# 中文／日文字（含全形標點）之間不該有空白。Qwen3-ASR 偶爾會輸出「進攻 型」「好 不 好」這種字間空白；
+# 中文與英文之間的空白（「說明 Transformer」）保留
+_CJK_CHAR = r"[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff60]"
+_CJK_SPACE_RE = re.compile(rf"(?<={_CJK_CHAR})\s+(?={_CJK_CHAR})")
+SQUASH_SPACE_LANGS = ("zh", "ja")
+
+
+def squash_cjk_spaces(text, lang):
+    """移除中文／日文字之間多餘的空白（其他語言原樣回傳）。"""
+    return _CJK_SPACE_RE.sub("", text) if lang in SQUASH_SPACE_LANGS else text
+
+
 def has_foreign_script(text, lang):
     allowed = profile(lang).allowed_scripts
     return any(name != allowed and rx.search(text) for name, rx in FOREIGN_SCRIPTS.items())

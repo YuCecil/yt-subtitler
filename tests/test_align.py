@@ -1,5 +1,5 @@
 """純邏輯斷句與詞級時間軸對齊（server/align.py）與 s2tw 專有名詞保護測試。"""
-from align import align_texts_to_whisper, split_qwen_text
+from align import align_texts_to_whisper, make_words, split_qwen_text
 from postprocess import postprocess, split_segment
 
 
@@ -93,3 +93,21 @@ def test_align_supports_korean_and_kana_japanese():
 
     ja_sents = split_qwen_text("こんにちは、ありがとうございます。", "ja")
     assert len(ja_sents) == 1 and "こんにちは" in ja_sents[0]
+
+
+def test_qwen_spaces_between_chinese_chars_are_removed():
+    sents = split_qwen_text("我也 是 進攻 型，好 不 好 現金 存利率 高一點，說明 Transformer 模型", "zh")
+    joined = "".join(sents)
+    assert "我也是進攻型" in joined and "好不好現金存利率高一點" in joined
+    assert "說明 Transformer 模型" in joined  # 中英之間的空白保留
+    assert split_qwen_text("오늘은 머신러닝에 대해", "ko") == ["오늘은 머신러닝에 대해"]  # 韓文空白不動
+
+
+def test_reprocess_old_raw_with_spaced_chinese_words():
+    # 舊的 raw.json：Qwen 字間空白已經進到 words 裡（" 是"、" 進"），重新整理要能清掉、也不在空白處亂斷
+    text = "麼死我也 是 進攻 型 ，攻擊 型 的 一 死 就 躺 在 地板 上"
+    seg = {"start": 0.0, "end": 6.0, "text": text, "words": make_words(text, 0.0, 6.0)}
+    out = split_segment(seg, "zh")
+    assert all(" " not in s["text"] for s in out)
+    assert "".join(s["text"] for s in out) == text.replace(" ", "")
+    assert split_segment({"start": 0, "end": 1, "text": "重 新 挑戰"}, "zh")[0]["text"] == "重新挑戰"

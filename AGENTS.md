@@ -111,6 +111,7 @@ Chrome 擴充功能 (extension/)
    - `norm_chars()` 必須保留所有 Unicode 文數字元（`[\W_]+` 過濾），且僅在 `lang == "zh"` 時做簡轉繁，確保韓文、日文假名、泰文與歐洲語言正常對齊。
    - 下游 `postprocess.split_segment()` 直接讀取 `seg["words"]` 時間戳；凡調整 `seg["start"]` / `seg["end"]`（包含跨 chunk 邊界防重疊修正）都**必須同步重算 `words`**。
    - **不可丟句**：`_finalize_aligned()` 必須把句子壓回 `[offset, offset+dur]`，時間不夠時把放不下的句子文字併進前一句；跨段落合併一律用 `align.append_monotonic()`（只調時間、不刪句）。曾有版本用 `continue` 丟掉重疊句，導致段落開頭整句消失。
+   - **中文／日文字間空白**：Qwen3-ASR 偶爾輸出「進攻 型」「好 不 好」這種字間空白。`languages.squash_cjk_spaces()` 在 `split_qwen_text()`（新轉錄）與 `postprocess.split_segment()`（舊 raw 重新整理）兩處清除；中英之間的空白保留。不可拿掉，否則空白會留在字幕裡，還會被 `split_segment` 當成斷句點，切出「新 挑戰」這類碎片。
    - **不可在詞中間切段**：Qwen 的段落邊界由 `align.choose_chunk_ranges()` 依 Whisper 詞間停頓決定。固定每 180 秒硬切實測會把「梯度下降」切成「基／度想象」。
    - `_slice_whisper_window()` 若遇到原 `words` 非空但切片後全部落在視窗外的段落，必須跳過，不可留下 `words=[]` 導致整句全文被塞入邊界殘片。
 7. **`correct.py` 術語放行不可放寬停用詞或跨行搬字**

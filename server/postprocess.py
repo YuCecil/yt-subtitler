@@ -179,12 +179,23 @@ def split_segment(seg, lang="zh"):
     conv = _convert(lang)
     words = seg.get("words") or []
     if not words:
-        return [{"start": round(seg["start"], 2), "end": round(seg["end"], 2), "text": conv(seg["text"].strip())}]
+        text = languages.squash_cjk_spaces(conv(seg["text"].strip()), lang)
+        return [{"start": round(seg["start"], 2), "end": round(seg["end"], 2), "text": text}]
+    if lang in languages.SQUASH_SPACE_LANGS:
+        # 舊的原始結果可能帶有中文字間空白：去掉詞前空白，避免被當成斷句點、也不留在字幕裡
+        fixed = []
+        for i, w in enumerate(words):
+            prev = words[i - 1]["word"] if i else ""
+            word = w["word"]
+            if prev and languages.squash_cjk_spaces(prev[-1:] + word, lang) != prev[-1:] + word:
+                word = word.lstrip()
+            fixed.append({**w, "word": word})
+        words = fixed
     out, buf, start = [], "", None
 
     def flush(end):
         nonlocal buf, start
-        text = conv(buf.strip())
+        text = languages.squash_cjk_spaces(conv(buf.strip()), lang)
         if text:
             out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
         buf, start = "", None

@@ -87,7 +87,7 @@ Chrome 擴充功能 (extension/)
    - 純邏輯模組（`align`、`postprocess`、`correct`、`translate`、`prompts`）有完整單元測試。
    - `asr.transcribe_qwen3_aligned()` 以假模型做流程測試（`tests/test_asr_pipeline.py`：跨段落不丟句、停頓處切段、context 轉送、取消時釋放模型）；`jobs.py` 的取消／錯誤訊息（`tests/test_jobs.py`）與 `server.py` 的來源檢查（`tests/test_server.py`）也有測試。
    - 真實模型品質、`media.py` 與 `extension/` 沒有自動化測試，修改後務必以本機伺服器或端對端腳本實測驗證。
-   - 會匯入 `asr`／`jobs`／`server`（因而匯入 `mlx`）的測試檔，在沒有 Metal 的環境會整檔自動 skip，不會收集失敗。
+   - 會匯入 `asr`／`jobs`／`server`（因而匯入 `mlx`）的測試檔列在 `tests/conftest.py` 的 `MLX_TESTS`：conftest 先在子行程探測 mlx，不能用就整檔不收集。**不可改回只在檔內 try/except**：無 Metal 時同一行程第二次匯入 mlx 會 SIGABRT，整個 pytest 崩潰（exit 134）。新增會匯入 mlx 的測試檔時，記得加進 `MLX_TESTS`。
 6. **一般開發任務 vs 本地 `.agents/skills/`**：
    - 本機開發環境可能存在已被 `.gitignore` 排除的 `.agents/skills/`（如個人轉字幕工作流技能），該類技能有其獨立規範；進行本專案程式碼開發與維護時，以本 `AGENTS.md` 為準。
 
@@ -203,8 +203,8 @@ Chrome 擴充功能 (extension/)
 # 1. 完整回歸測試（需要可存取 Apple Metal GPU 的環境；若缺 pytest 會自動安裝 requirements-dev.txt）
 ./ytsub test
 
-# 2. 無 GPU / 沙盒環境：同一個指令即可，需要 mlx 的測試檔（test_asr_pipeline / test_jobs / test_server /
-#    test_updater）會整檔自動 skip，只跑純邏輯測試
+# 2. 無 GPU / 沙盒環境：同一個指令即可，tests/conftest.py 偵測到 mlx 不能用時會不收集
+#    MLX_TESTS（test_asr_pipeline / test_jobs / test_server / test_updater），只跑純邏輯測試
 server/.venv/bin/python -m pytest tests -p no:cacheprovider -q
 ```
 

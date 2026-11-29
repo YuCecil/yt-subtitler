@@ -350,12 +350,12 @@ def test_fast_mode_never_cuts_inside_one_english_word_split_into_fragments():
 
 
 def test_fast_mode_hard_limit_does_not_cut_inside_english_fragments():
-    # 已經到上限，但下一塊是同一個英文單字的碎片（L＋ive）：寧可這行多一點，也不切開單字
-    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六七")]
-    words += [{"word": "L", "start": 2.7, "end": 2.8}, {"word": "ive", "start": 2.8, "end": 3.0},
-              {"word": " Coding", "start": 3.0, "end": 3.4}, {"word": "很好", "start": 3.4, "end": 3.6}]
+    # 前面 26 字＋「Li」到達 28 字上限，下一塊「ve」是同一個英文單字的碎片：寧可這行多一點，也不切成「Li／ve」
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六")]
+    words += [{"word": "Li", "start": 2.6, "end": 2.7}, {"word": "ve", "start": 2.7, "end": 2.8},
+              {"word": " Coding", "start": 2.8, "end": 3.2}, {"word": "很好", "start": 3.2, "end": 3.4}]
     out = [s["text"] for s in split_segment(_ww(words), "zh")]
-    assert not any(t.endswith("L") for t in out) and not any(t.startswith("ive") for t in out), out
+    assert not any(t.endswith("Li") for t in out) and not any(t.startswith("ve") for t in out), out
 
 
 def test_fast_mode_long_english_word_reaching_limit_mid_word_is_not_cut():
@@ -476,3 +476,136 @@ def test_split_lines_have_no_leading_space_in_words():
     out = split_by_pauses([{"start": 0.0, "end": len(words) * 0.2, "text": text, "words": words}], "en")
     assert len(out) >= 2
     assert all(not s["words"][0]["word"].startswith(" ") for s in out)
+
+
+
+# ---------- 第四輪審查補的案例 ----------
+
+@pytest.mark.parametrize("raw", [
+    [{"start": 0.0, "end": 0.0, "text": "零秒句", "words": [{"word": c, "start": 0.0, "end": 0.0} for c in "我們今天來講一段非常長的零秒測試字幕內容看它會怎麼處理喔"]}],
+    [{"start": 4.5, "end": 5.0, "text": "前一句正常講話內容", "words": [{"word": "前一句正常講話內容", "start": 4.5, "end": 5.0}]},
+     {"start": 5.0, "end": 5.0, "text": "這句是零秒原始句", "words": [{"word": "這句是零秒原始句", "start": 5.0, "end": 5.0}]}],
+    [{"start": 5.0, "end": 5.0, "text": "沒有詞級時間的零秒句子", "words": []}],
+])
+def test_zero_length_raw_sentence_never_goes_negative_or_backwards(raw):
+    for r in raw:
+        r["avg_logprob"] = -0.2
+    out = postprocess(raw, "", "zh", log=lambda m: None)
+    assert all(s["start"] >= 0.0 and s["end"] > s["start"] for s in out)
+    assert all(b["start"] >= a["end"] for a, b in zip(out, out[1:]))
+    for s_out in out:  # 不可往前超出原句開頭
+        assert s_out["start"] >= min(r["start"] for r in raw)
+
+
+def test_positive_durations_merges_and_presses_back_inside_the_sentence():
+    import postprocess as pp
+    # 0.02 秒裡有 3 行：分不出 3 個 0.01 秒，要併成 2 行；全部壓在原句時間內
+    lines = [{"start": 1.0, "end": 1.0, "text": "第一行"}, {"start": 1.0, "end": 1.0, "text": "第二行"},
+             {"start": 1.0, "end": 1.02, "text": "第三行"}]
+    out = pp._positive_durations(lines, {"start": 1.0, "end": 1.02})
+    assert "".join(x["text"] for x in out) == "第一行第二行第三行" and len(out) == 2
+    assert out[0]["start"] == 1.0 and out[-1]["end"] == 1.02
+    assert all(x["end"] > x["start"] for x in out) and out[1]["start"] >= out[0]["end"]
+    # 0 秒行擠在整句結尾：往後補 0.01 秒會超出整句結束，要往前壓回去
+    lines = [{"start": 2.5, "end": 2.5, "text": "甲"}, {"start": 2.5, "end": 2.5, "text": "乙"}]
+    out = pp._positive_durations(lines, {"start": 2.0, "end": 2.5})
+    assert out[-1]["end"] == 2.5 and all(x["end"] > x["start"] for x in out)
+    assert out[0]["start"] >= 2.0 and out[1]["start"] >= out[0]["end"]
+
+
+@pytest.mark.parametrize("spaced,lines,expect", [
+    (True, [{"start": 1.0, "end": 1.01, "text": "Hello"}, {"start": 1.01, "end": 1.01, "text": ", world"}], "Hello, world"),
+    (True, [{"start": 1.0, "end": 1.01, "text": "알고리즘을"}, {"start": 1.01, "end": 1.01, "text": "설명하고"}], "알고리즘을 설명하고"),
+    (False, [{"start": 1.0, "end": 1.01, "text": "我們"}, {"start": 1.01, "end": 1.01, "text": "今天"}], "我們今天"),
+])
+def test_positive_durations_merge_spacing_follows_language(spaced, lines, expect):
+    import postprocess as pp
+    out = pp._positive_durations(lines, {"start": 1.0, "end": 1.01}, spaced)
+    assert out[0]["text"] == expect
+
+
+@pytest.mark.parametrize("lang,toks,expect", [
+    ("zh", ["HyperparameterOptimizationXXX", "，", "這個參數很重要"], ["HyperparameterOptimizationXXX，", "這個參數很重要"]),
+    ("zh", ["HyperparameterOptimizationXX", "，", "。", "！"], ["HyperparameterOptimizationXX，。！"]),
+])
+def test_punctuation_after_overlong_word_hangs_on_the_same_line(lang, toks, expect):
+    words = [{"word": x, "start": float(i), "end": float(i) + (1.0 if align.norm_chars(x, lang) else 0.0)}
+             for i, x in enumerate(toks)]
+    out = split_by_pauses([{"start": 0.0, "end": float(len(toks)), "text": "".join(toks), "words": words}], lang)
+    assert [s["text"] for s in out] == expect
+
+
+def test_thai_combining_mark_after_overlong_word_stays_attached():
+    toks = ["A" * 55 + "ก", "้", "า"]
+    words = [{"word": x, "start": float(i), "end": float(i) + 1.0} for i, x in enumerate(toks)]
+    out = split_by_pauses([{"start": 0.0, "end": 3.0, "text": "".join(toks), "words": words}], "th")
+    assert "".join(s["text"] for s in out) == "".join(toks)
+    assert not any(s["text"][:1] == "้" for s in out)
+
+
+@pytest.mark.parametrize("lang,first,second,text", [
+    ("ko", "경사", ("하강법", " 설명"), "경사하강법 설명"),
+    ("en", "state-of", ("-the-art", " model"), "state-of-the-art model"),
+])
+def test_first_word_straddling_silence_moves_whole_after_silence(lang, first, second, text):
+    w = [{"start": 0.0, "end": 1.0, "text": first, "avg_logprob": -0.2, "words": [{"word": first, "start": 0.0, "end": 1.0}]},
+         {"start": 20.0, "end": 21.0, "text": "".join(second), "avg_logprob": -0.2,
+          "words": [{"word": second[0], "start": 20.0, "end": 20.5}, {"word": second[1], "start": 20.5, "end": 21.0}]}]
+    out = align_texts_to_whisper([text], w, dur=25.0, lang=lang)
+    assert [s["text"] for s in out] == [text] and out[0]["start"] >= 19.5
+
+
+def test_long_silence_split_in_second_chunk_uses_offset():
+    w = [{"start": 0.0, "end": 1.0, "text": "前面中文 embe", "avg_logprob": -0.2,
+          "words": [{"word": "前面中文", "start": 0.0, "end": 0.5}, {"word": " embe", "start": 0.5, "end": 1.0}]},
+         {"start": 52.0, "end": 54.0, "text": "dding 後面中文", "avg_logprob": -0.2,
+          "words": [{"word": "dding", "start": 52.0, "end": 53.0}, {"word": "後面中文", "start": 53.0, "end": 54.0}]}]
+    out = align_texts_to_whisper(["前面中文 embedding 後面中文"], w, dur=60.0, offset=360.0, lang="zh")
+    assert [s["text"] for s in out] == ["前面中文", "embedding 後面中文"]
+    assert out[1]["start"] >= 411.5 and out[1]["end"] <= 414.5
+
+
+def test_fast_mode_punctuation_led_token_is_not_moved_to_line_start():
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("我們今天就來介紹一下這個新的技術然後看看它的效果")]
+    words += [{"word": "，但是這很重要", "start": 3.0, "end": 4.0}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(t[:1] == "，" for t in out), out
+
+
+def test_fast_mode_keeps_digit_letter_terms_whole():
+    # GPT＋4o、3＋D：數字和英文黏在一起也是同一個詞，不可切開
+    for frags in (["GPT", "4o"], ["3", "D"], ["v", "2"]):
+        words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六")]
+        t = 2.6
+        for f in frags:
+            words.append({"word": f, "start": t, "end": t + 0.1}); t += 0.1
+        words.append({"word": "很好用", "start": t, "end": t + 0.3})
+        out = [s["text"] for s in split_segment(_ww(words), "zh")]
+        assert not any(x.endswith(frags[0]) and not x.endswith("".join(frags)) for x in out), out
+
+
+def test_fast_mode_can_break_between_two_spaced_english_words_when_needed():
+    # 「AI」與「 Agent」之間有空白，是兩個詞（不是碎片）：一行快超過上限時可以在這裡斷
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四")]
+    words += [{"word": "Hello", "start": 2.4, "end": 2.6}, {"word": " Supercalifragilistic", "start": 2.6, "end": 3.0},
+              {"word": "好", "start": 3.0, "end": 3.1}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert all(len(x) <= 28 for x in out), out
+
+
+def test_fast_mode_overflow_does_not_break_chinese_before_chinese_mid_word_or_spaced_inside_word():
+    # 有空白分詞的語言：提早斷只在空白處，不切在單字中間
+    words = [{"word": " word", "start": i * 0.1, "end": i * 0.1 + 0.1} for i in range(15)]
+    words += [{"word": " super", "start": 1.5, "end": 1.6}, {"word": "califragilistic", "start": 1.6, "end": 1.8}]
+    out = [s["text"] for s in split_segment(_ww(words), "en")]
+    assert not any(x.endswith("super") for x in out[:-1]), out
+
+
+
+def test_fast_mode_letters_then_digits_reaching_limit_are_not_cut():
+    # 10 字中文後接 18 個字母，剛好到 28 字上限，下一塊是「4o」：字母與數字黏在一起是同一個詞，不可切開
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十")]
+    words += [{"word": "ABCDEFGHIJKLMNOPQR", "start": 1.0, "end": 2.0}, {"word": "4o", "start": 2.0, "end": 2.2},
+              {"word": "很好用", "start": 2.2, "end": 2.5}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(x.endswith("R") for x in out), out

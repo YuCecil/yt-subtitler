@@ -308,12 +308,6 @@ def split_by_pauses(segs: list[dict], lang: str = "zh") -> list[dict]:
                 n = seg_len(i, j)
                 zero_next = not norm_chars(toks[j + 1], lang)
                 if n > p.hard:
-                    # 已經沒有任何不超過上限的切點（單一個詞就太長）：讓行尾的標點／聲調掛在這行，不掉到下一行開頭
-                    if last_ok is None and not norm_chars(toks[j], lang):
-                        if not zero_next:
-                            last_ok = j
-                            break
-                        continue
                     break
                 if zero_next:
                     continue  # 下一行不可以標點、泰文聲調等零長度詞元開頭
@@ -332,6 +326,9 @@ def split_by_pauses(segs: list[dict], lang: str = "zh") -> list[dict]:
                 if best_score is None or score > best_score:
                     best_j, best_score = j, score
             j = next(x for x in (best_j, last_space, last_ok, i) if x is not None)
+            # 緊跟在後的標點／泰文聲調等零長度詞元一律掛在這行尾巴（單一個詞就超過上限時也一樣），不掉到下一行開頭
+            while j + 1 < len(words) and not norm_chars(toks[j + 1], lang):
+                j += 1
             pieces.append((i, j))
             i = j + 1
 
@@ -439,7 +436,7 @@ def replace_music_spans(qwen_segs: list[dict], w_segments: list[dict], lang: str
 
     用 Whisper（有 avg_logprob）判斷音樂區段，且 Qwen 那段的文字也要像歌（副歌重複）或幾乎沒字，
     兩邊都同意才把該區段的 Qwen 句子換成 Whisper 原始低信心句，交給 postprocess.detect_music 標成「♪ 音樂 ♪」。"""
-    import postprocess as pp  # 延遲匯入：postprocess 不依賴 align，避免循環
+    import postprocess as pp  # 延遲匯入：postprocess 在頂層 import align，這裡若在頂層 import postprocess 會循環
 
     if not w_segments:
         return qwen_segs
@@ -596,6 +593,10 @@ def align_texts_to_whisper(
                         tj -= 1
                     if tj > prev_ti:
                         ti = tj
+                    else:
+                        # 往前找不到空白：跨靜音的這個詞從上一個切點（或句首）就開始了，整段移到靜音之後，不切開單字
+                        cut_at[prev_ti] = offset + cs[c]
+                        continue
                 cut_at[ti] = offset + cs[c]
                 prev_ti = ti
         groups, cur = [], []

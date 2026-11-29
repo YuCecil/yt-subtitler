@@ -181,7 +181,8 @@ def split_segment(seg, lang="zh"):
     words = seg.get("words") or []
     if not words:
         text = languages.squash_cjk_spaces(conv(seg["text"].strip()), lang)
-        return [{"start": round(seg["start"], 2), "end": round(seg["end"], 2), "text": text}]
+        st = max(0.0, round(seg["start"], 2))
+        return [{"start": st, "end": max(round(seg["end"], 2), round(st + 0.01, 2)), "text": text}]
     if lang in languages.SQUASH_SPACE_LANGS:
         # 舊的原始結果可能帶有中文字間空白：去掉詞前空白，避免被當成斷句點、也不留在字幕裡
         fixed = []
@@ -234,7 +235,7 @@ def split_segment(seg, lang="zh"):
         at_break = x in PUNCT or (nxt.startswith(" ") and not en_pair)
         # 再接下一個詞（英文算整個單字）就會超過單行上限：已達 soft 就先在這裡斷，不讓行撐過 hard。
         # 下一個是標點時不斷（行首不放標點）；中文只在 jieba 詞界斷（避免切在詞中間）
-        overflow = (nxt and n >= p.soft and re.search(r"\w", nxt) and n + next_unit(i + 1) > p.hard
+        overflow = (nxt and n >= p.soft and re.match(r"\w", y) and n + next_unit(i + 1) > p.hard
                     and (not p.spaced or nxt.startswith(" "))
                     and (is_en(y) or word_starts is None or pos in word_starts))
         # 有空白分詞的語言只在詞界斷，避免把單字切開
@@ -242,21 +243,22 @@ def split_segment(seg, lang="zh"):
             flush(w["end"])
     if buf.strip():
         flush(words[-1]["end"])
-    return _positive_durations(out, seg)
+    return _positive_durations(out, seg, p.spaced)
 
 
-def _positive_durations(out, seg):
+def _positive_durations(out, seg, spaced=False):
     """Whisper 偶爾給 0 秒長的字，切完後某行可能 start == end（播放器上看不到）。
     在整句的時間範圍內，保證每行至少 0.01 秒、而且不和前後行重疊；整句時間不夠分時，把 0 秒行併進前一行。"""
     if not out or all(x["end"] > x["start"] for x in out):
         return out
-    lo = min(round(seg["start"], 2), out[0]["start"])
-    hi = max(round(seg["end"], 2), out[-1]["end"])
+    lo = max(0.0, min(round(seg["start"], 2), out[0]["start"]))
+    hi = max(round(seg["end"], 2), out[-1]["end"], round(lo + 0.01, 2))  # 整句 0 秒時往後延 0.01 秒，不往前扣
     while len(out) > 1 and round((hi - lo) * 100) < len(out):
         k = next((i for i, x in enumerate(out) if x["end"] <= x["start"]), len(out) - 1)
         k = max(k, 1)
         prev = out[k - 1]
-        prev["text"] = prev["text"] + (" " if prev["text"][-1:].isascii() and out[k]["text"][:1].isascii() else "") + out[k]["text"]
+        sep = " " if spaced and out[k]["text"][:1] not in PUNCT else ""
+        prev["text"] = prev["text"] + sep + out[k]["text"]
         prev["end"] = max(prev["end"], out[k]["end"])
         del out[k]
     t = lo

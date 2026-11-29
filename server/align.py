@@ -303,14 +303,21 @@ def split_by_pauses(segs: list[dict], lang: str = "zh") -> list[dict]:
             if rest <= p.hard:
                 pieces.append((i, len(words) - 1))
                 break
-            best_j, best_score, last_ok, last_space = None, None, i, None
+            best_j, best_score, last_ok, last_space = None, None, None, None
             for j in range(i, len(words) - 1):
                 n = seg_len(i, j)
+                zero_next = not norm_chars(toks[j + 1], lang)
                 if n > p.hard:
+                    # 已經沒有任何不超過上限的切點（單一個詞就太長）：讓行尾的標點／聲調掛在這行，不掉到下一行開頭
+                    if last_ok is None and not norm_chars(toks[j], lang):
+                        if not zero_next:
+                            last_ok = j
+                            break
+                        continue
                     break
-                last_ok = j
-                if not norm_chars(toks[j + 1], lang):
+                if zero_next:
                     continue  # 下一行不可以標點、泰文聲調等零長度詞元開頭
+                last_ok = j
                 if p.spaced and not lead[j + 1]:
                     continue  # 不切在單字中間
                 last_space = j
@@ -324,7 +331,7 @@ def split_by_pauses(segs: list[dict], lang: str = "zh") -> list[dict]:
                          - LENGTH_PENALTY * abs(n - target))
                 if best_score is None or score > best_score:
                     best_j, best_score = j, score
-            j = best_j if best_j is not None else (last_space if last_space is not None else last_ok)
+            j = next(x for x in (best_j, last_space, last_ok, i) if x is not None)
             pieces.append((i, j))
             i = j + 1
 
@@ -336,12 +343,19 @@ def split_by_pauses(segs: list[dict], lang: str = "zh") -> list[dict]:
             spans.append([st, ed])
         # 字的時間被長靜音保護等擠成零長度時，某行可能幾乎沒有時間：改依字數比例重新分配整句時間
         if any(ed - st < _MIN_PIECE for st, ed in spans) and s["end"] > s["start"]:
+            c0, c1 = round(s["start"] * 100), round(s["end"] * 100)  # 以 0.01 秒為單位，四捨五入後也不會變成 0 秒
+            k = max(1, min(len(pieces), c1 - c0))
+            while len(pieces) > k:  # 時間短到每行分不到 0.01 秒：把最短的相鄰兩行合併
+                m = min(range(len(pieces) - 1), key=lambda x: seg_len(pieces[x][0], pieces[x + 1][1]))
+                pieces[m:m + 2] = [(pieces[m][0], pieces[m + 1][1])]
             total = sum(seg_len(i0, i1) for i0, i1 in pieces) or 1
-            t = s["start"]
-            for sp, (i0, i1) in zip(spans, pieces):
-                sp[0], t = t, t + (s["end"] - s["start"]) * seg_len(i0, i1) / total
-                sp[1] = t
-            spans[-1][1] = s["end"]
+            spans, acc, b = [], 0, c0
+            for x, (i0, i1) in enumerate(pieces):
+                acc += seg_len(i0, i1)
+                nb = c1 if x == len(pieces) - 1 else round(c0 + (c1 - c0) * acc / total)
+                nb = min(max(nb, b + 1), c1 - (len(pieces) - 1 - x))
+                spans.append([b / 100, nb / 100])
+                b = nb
         for (i0, i1), (st, ed) in zip(pieces, spans):
             ws = [dict(w) for w in words[i0:i1 + 1]]
             ws[0]["word"] = ws[0]["word"].lstrip()
@@ -560,27 +574,52 @@ def align_texts_to_whisper(
             ce.extend(ge)
         heads = [g_heads.get(k, 0) for k in range(s_idx, e_idx)]
         words = _token_words(t, [offset + x for x in cs], [offset + x for x in ce], lang, heads)
-        # 3) 依分群把詞元切成數句（群的分界落在某個詞元內時，從該詞元開頭切）
-        cuts = {k - s_idx for k in bounds[1:-1]}
-        groups, cur, pos = [], [], 0
-        for w in words or []:
-            n = len(norm_chars(w["word"], lang))
-            if cur and n and any(pos <= c < pos + n for c in cuts):
+        # 3) 依分群把詞元切成數句。分界落在某個詞元內（例如英文 embe｜dding 中間有長靜音）時從該詞元開頭切；
+        #    有空白分詞的語言（韓文、英文連字號詞）再往前對齊到空白，不把一個詞切成兩半。
+        #    後一群的開始時間取「靜音後第一個字」的時間，不沿用詞元開頭在靜音前的時間（否則字幕會掛過整段靜音）
+        cut_at = {}  # 詞元索引 → 這一群的最早開始時間
+        if words and len(bounds) > 2:
+            tpos, acc = [], 0
+            for w in words:
+                tpos.append(acc)
+                acc += len(norm_chars(w["word"], lang))
+            prev_ti = 0
+            for k in bounds[1:-1]:
+                c = k - s_idx
+                ti = next((x for x in range(len(words)) if tpos[x] <= c < tpos[x] + len(norm_chars(words[x]["word"], lang))),
+                          None)
+                if ti is None or ti <= prev_ti:
+                    continue
+                if languages.profile(lang).spaced:
+                    tj = ti
+                    while tj > prev_ti and not words[tj]["word"][:1].isspace():
+                        tj -= 1
+                    if tj > prev_ti:
+                        ti = tj
+                cut_at[ti] = offset + cs[c]
+                prev_ti = ti
+        groups, cur = [], []
+        for x, w in enumerate(words or []):
+            if cur and x in cut_at:
                 groups.append(cur)
                 cur = []
             cur.append(w)
-            pos += n
         if cur:
             groups.append(cur)
         if not groups:
             groups = [None]
+        x0 = 0
         for g in groups:
             if g is None:
                 st, ed, text, gw = offset + cs[0], offset + ce[-1], t, None
             else:
+                floor = cut_at.get(x0, g[0]["start"])
+                x0 += len(g)
                 g = [dict(w) for w in g]
                 g[0]["word"] = g[0]["word"].lstrip()
-                st, ed, text, gw = g[0]["start"], g[-1]["end"], "".join(w["word"] for w in g).strip(), g
+                st = max(g[0]["start"], floor)
+                ed = max(g[-1]["end"], st)
+                text, gw = "".join(w["word"] for w in g).strip(), g
             st = max(offset, min(st, offset + max(0.0, dur - MIN_SEG)))
             ed = max(st + MIN_SEG, min(ed, offset + dur))
             aligned.append({"start": round(st, 2), "end": round(ed, 2), "text": text, "words": gw})

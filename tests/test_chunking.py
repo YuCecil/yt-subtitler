@@ -307,8 +307,8 @@ def test_token_words_tolerates_normalization_length_mismatch():
 
 
 def test_long_silence_protection_never_yields_zero_length_lines():
-    # 一句 40 字的話，前半在 0~4 秒、後半在 100~104 秒（中間 96 秒空檔）：長靜音保護會把整句壓進前段，
-    # 切行後每行仍要有可讀的顯示時間，不可出現 0 秒字幕
+    # 一句 40 字的話，前半在 0~4 秒、後半在 100~104 秒（中間 96 秒空檔）：要在靜音處拆成兩句、各自留在自己的時間，
+    # 而且每行都有可讀的顯示時間，不可出現 0 秒字幕
     a_part, b_part = "前半段講的內容在這裡大家聽好喔前半段", "後半段講的內容在這裡大家記得喔後半段結束"
     w = [_w(0.0, 4.0, a_part), _w(100.0, 104.0, b_part)]
     out = align_texts_to_whisper([a_part + b_part], w, dur=110.0)

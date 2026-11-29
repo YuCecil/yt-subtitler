@@ -7,6 +7,7 @@ import re
 
 from opencc import OpenCC
 
+import align
 import languages
 
 s2t = OpenCC("s2tw")  # 簡體 → 台灣繁體字型（不用 s2twp，避免「圖像→影象」等專有名詞誤轉）
@@ -200,25 +201,74 @@ def split_segment(seg, lang="zh"):
             out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
         buf, start = "", None
 
+    def is_en(c):
+        return c.isascii() and c.isalnum()
+
+    def glued(a, b):
+        """b 緊接在 a 後面、中間沒有空白，而且兩邊都是英文字母：是同一個英文單字的碎片（Whisper 會把 Harness 吐成 H＋arness）。"""
+        return bool(a) and bool(b) and not b[:1].isspace() and is_en(a.rstrip()[-1:]) and is_en(b[:1])
+
+    def next_unit(i):
+        """從 words[i] 開始、黏在一起的英文單字碎片合起來的長度（不是英文時就是 words[i] 本身）。"""
+        j, n = i, len(words[i]["word"])
+        while j + 1 < len(words) and glued(words[j]["word"], words[j + 1]["word"]):
+            j += 1
+            n += len(words[j]["word"])
+        return n
+
+    # 中文：jieba 詞首位置（在 words 串起來的文字裡的位置），讓「快超過上限」時只在詞界提前斷
+    word_starts = align.zh_word_starts("".join(w["word"] for w in words)) if lang == "zh" else None
+    pos = 0
     for i, w in enumerate(words):
         if start is None:
             start = w["start"]
         buf += w["word"]
+        pos += len(w["word"])
         nxt = words[i + 1]["word"] if i + 1 < len(words) else ""
         n = len(buf.strip())
-        # 中文／日文句裡的空白只有在不是「英文 英文」之間時才算斷點（避免「all／in」「g／t a」）
         x, y = buf.rstrip()[-1:], nxt.lstrip()[:1]
-        en_pair = not p.spaced and x.isascii() and x.isalnum() and y.isascii() and y.isalnum()
+        if glued(buf, nxt):
+            continue  # 絕不切在同一個英文單字中間
+        # 中文／日文句裡的空白只有在不是「英文 英文」之間時才算斷點（避免「all／in」「g／t a」）
+        en_pair = not p.spaced and is_en(x) and is_en(y)
         at_break = x in PUNCT or (nxt.startswith(" ") and not en_pair)
-        # 再接下一個詞就會超過單行上限（例如中文句裡接一個長英文詞）：已達 soft 就先在這裡斷，
-        # 不讓 en_pair 把行一路撐到超過 hard；下一個詞是標點時不斷（行首不放標點）
-        overflow = (nxt and n >= p.soft and len((buf + nxt).strip()) > p.hard and re.search(r"\w", nxt)
-                    and (not p.spaced or nxt.startswith(" ")))
+        # 再接下一個詞（英文算整個單字）就會超過單行上限：已達 soft 就先在這裡斷，不讓行撐過 hard。
+        # 下一個是標點時不斷（行首不放標點）；中文只在 jieba 詞界斷（避免切在詞中間）
+        overflow = (nxt and n >= p.soft and re.search(r"\w", nxt) and n + next_unit(i + 1) > p.hard
+                    and (not p.spaced or nxt.startswith(" "))
+                    and (is_en(y) or word_starts is None or pos in word_starts))
         # 有空白分詞的語言只在詞界斷，避免把單字切開
         if (n >= p.hard and (not p.spaced or at_break or not nxt)) or (n >= p.soft and at_break) or overflow:
             flush(w["end"])
     if buf.strip():
         flush(words[-1]["end"])
+    return _positive_durations(out, seg)
+
+
+def _positive_durations(out, seg):
+    """Whisper 偶爾給 0 秒長的字，切完後某行可能 start == end（播放器上看不到）。
+    在整句的時間範圍內，保證每行至少 0.01 秒、而且不和前後行重疊；整句時間不夠分時，把 0 秒行併進前一行。"""
+    if not out or all(x["end"] > x["start"] for x in out):
+        return out
+    lo = min(round(seg["start"], 2), out[0]["start"])
+    hi = max(round(seg["end"], 2), out[-1]["end"])
+    while len(out) > 1 and round((hi - lo) * 100) < len(out):
+        k = next((i for i, x in enumerate(out) if x["end"] <= x["start"]), len(out) - 1)
+        k = max(k, 1)
+        prev = out[k - 1]
+        prev["text"] = prev["text"] + (" " if prev["text"][-1:].isascii() and out[k]["text"][:1].isascii() else "") + out[k]["text"]
+        prev["end"] = max(prev["end"], out[k]["end"])
+        del out[k]
+    t = lo
+    for x in out:  # 往後：不早於前一行結束，且至少 0.01 秒
+        x["start"] = round(max(x["start"], t), 2)
+        x["end"] = round(max(x["end"], x["start"] + 0.01), 2)
+        t = x["end"]
+    limit = hi
+    for x in reversed(out):  # 往前：壓回整句結束之前
+        x["end"] = round(min(x["end"], limit), 2)
+        x["start"] = round(min(x["start"], x["end"] - 0.01), 2)
+        limit = x["start"]
     return out
 
 

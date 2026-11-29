@@ -160,14 +160,14 @@ def test_merge_keeps_space_between_english_sentences():
 
 def test_second_chunk_offset_keeps_real_word_times():
     phrases = ["個人的一個投資策略", "我個人喜歡買那種防禦型的股票", "怎麼樣叫防禦性", "就是它的現金流相對的穩定"]
-    def whisper(off):
+    def whisper():
         segs, t = [], 0.0
         for ph in phrases:
             segs.append({"start": t, "end": t + len(ph) * 0.2, "text": ph, "avg_logprob": -0.2,
                          "words": [{"word": ph, "start": t, "end": t + len(ph) * 0.2}]})
             t += len(ph) * 0.2 + 0.6
         return segs, t
-    w, total = whisper(0)
+    w, total = whisper()
     text = "".join(phrases)
     a = align_texts_to_whisper([text], w, dur=total + 1, offset=0.0)
     b = align_texts_to_whisper([text], w, dur=total + 1, offset=360.0)
@@ -329,3 +329,150 @@ def test_single_char_coincidence_is_not_an_anchor():
           "words": [{"word": "啊的", "start": 50.0, "end": 50.6}]}]
     out = align_texts_to_whisper(["今天天氣很好的"], w, dur=60.0)
     assert len(out) == 1 and out[0]["end"] < 5.0
+
+
+
+# ---------- 第三輪審查補的案例 ----------
+
+def _ww(words):
+    return {"start": words[0]["start"], "end": words[-1]["end"], "text": "".join(w["word"] for w in words),
+            "words": words, "avg_logprob": -0.2}
+
+
+def test_fast_mode_never_cuts_inside_one_english_word_split_into_fragments():
+    # Whisper 把 Harness 吐成「H」＋「arness」：不可切成「…加上H／arness」，要在單字前面斷
+    seg = _ww([{"word": "AI", "start": 0.0, "end": 0.3}, {"word": " Agent", "start": 0.3, "end": 0.8},
+               {"word": "基本", "start": 0.8, "end": 1.2}, {"word": "上", "start": 1.2, "end": 1.4},
+               {"word": "就是", "start": 1.4, "end": 1.8}, {"word": "AI", "start": 1.8, "end": 2.1},
+               {"word": " Model", "start": 2.1, "end": 2.8}, {"word": "加上", "start": 2.8, "end": 3.2},
+               {"word": "H", "start": 3.2, "end": 3.5}, {"word": "arness", "start": 3.5, "end": 4.5}])
+    assert [s["text"] for s in split_segment(seg, "zh")] == ["AI Agent基本上就是AI Model加上", "Harness"]
+
+
+def test_fast_mode_hard_limit_does_not_cut_inside_english_fragments():
+    # 已經到上限，但下一塊是同一個英文單字的碎片（L＋ive）：寧可這行多一點，也不切開單字
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六七")]
+    words += [{"word": "L", "start": 2.7, "end": 2.8}, {"word": "ive", "start": 2.8, "end": 3.0},
+              {"word": " Coding", "start": 3.0, "end": 3.4}, {"word": "很好", "start": 3.4, "end": 3.6}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(t.endswith("L") for t in out) and not any(t.startswith("ive") for t in out), out
+
+
+def test_fast_mode_long_english_word_reaching_limit_mid_word_is_not_cut():
+    # 10 個中文字後面接一個被拆成兩塊的長英文字：第一塊就讓這行到達上限，也不可在兩塊之間切開
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十")]
+    words += [{"word": "Supercalifragilistic", "start": 1.0, "end": 2.0},
+              {"word": "expialidocious", "start": 2.0, "end": 3.0}, {"word": "好", "start": 3.0, "end": 3.2}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(t.endswith("Supercalifragilistic") for t in out), out
+
+
+def test_fast_mode_early_break_waits_for_soft_and_skips_punctuation():
+    # 不到 soft 字就遇到長英文詞：不可提早切出「我們今天」這種短行
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("我們今天")]
+    words += [{"word": " Supercalifragilisticexpialidocious", "start": 0.4, "end": 1.4},
+              {"word": "好", "start": 1.4, "end": 1.6}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert out[0] != "我們今天", out
+    # 再接下一個詞會超過上限，但下一個是標點：不在標點前斷（行首不放標點）
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六七")]
+    words += [{"word": "，，", "start": 2.7, "end": 2.8}, {"word": "後面", "start": 2.8, "end": 3.0}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(t[:1] == "，" for t in out), out
+
+
+def test_fast_mode_chinese_early_break_only_at_jieba_word_boundary():
+    pytest.importorskip("jieba")
+    # 25 字＋「機」＋「器人。」：再接「器人。」會超過上限，但「機｜器人」不是詞界，不可提早切成「…機／器人。」
+    head = "我們今天就來介紹一下這個新的技術然後看看它的"
+    assert len(head) == 22
+    head += "某一個"
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate(head)]
+    words += [{"word": "機", "start": 2.5, "end": 2.6}, {"word": "器人。", "start": 2.6, "end": 2.9}]
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert not any(t.endswith("機") for t in out), out
+
+
+def test_fast_mode_lines_always_have_positive_duration():
+    # Whisper 給了 0 秒長的字：切完的每一行仍要 end > start，而且不重疊
+    words = [{"word": c, "start": 5.0, "end": 5.0} for c in "這是一段被擠成零秒的文字，" * 3]
+    words[-1]["end"] = 6.0
+    out = split_segment(_ww(words), "zh")
+    assert len(out) >= 2
+    assert all(s["end"] > s["start"] for s in out)
+    assert all(b["start"] >= a["end"] for a, b in zip(out, out[1:]))
+    assert out[0]["start"] >= 5.0 and out[-1]["end"] <= 6.0
+
+
+def test_word_straddling_long_silence_starts_after_the_silence():
+    w = [{"start": 0.0, "end": 2.0, "text": "前面中文 embe", "avg_logprob": -0.2,
+          "words": [{"word": "前面中文", "start": 0.0, "end": 1.0}, {"word": " embe", "start": 1.0, "end": 2.0}]},
+         {"start": 52.0, "end": 54.0, "text": "dding 後面中文", "avg_logprob": -0.2,
+          "words": [{"word": "dding", "start": 52.0, "end": 53.0}, {"word": "後面中文", "start": 53.0, "end": 54.0}]}]
+    out = align_texts_to_whisper(["前面中文 embedding 後面中文"], w, dur=60.0, lang="zh")
+    assert [s["text"] for s in out] == ["前面中文", "embedding 後面中文"]
+    assert out[1]["start"] >= 51.5 and all(s["end"] - s["start"] < 5 for s in out)
+
+
+@pytest.mark.parametrize("lang,text,first,second", [
+    ("ko", "오늘은 경사하강법 설명", ("오늘은", " 경사"), ("하강법", " 설명")),
+    ("en", "this state-of-the-art model", ("this", " state-of"), ("-the-art", " model")),
+])
+def test_long_silence_split_in_spaced_language_keeps_words_whole(lang, text, first, second):
+    w = [{"start": 0.0, "end": 1.0, "text": "".join(first), "avg_logprob": -0.2,
+          "words": [{"word": first[0], "start": 0.0, "end": 0.5}, {"word": first[1], "start": 0.5, "end": 1.0}]},
+         {"start": 20.0, "end": 21.0, "text": "".join(second), "avg_logprob": -0.2,
+          "words": [{"word": second[0], "start": 20.0, "end": 20.5}, {"word": second[1], "start": 20.5, "end": 21.0}]}]
+    out = align_texts_to_whisper([text], w, dur=25.0, lang=lang)
+    assert " ".join(s["text"] for s in out) == text
+    assert len(out) == 2 and out[0]["text"] == text.split(" ")[0] and out[1]["start"] >= 19.5
+
+
+@pytest.mark.parametrize("gap,split", [(6.0, False), (10.0, True)])
+def test_long_gap_threshold_is_about_eight_seconds(gap, split):
+    w = [{"start": 0.0, "end": 1.0, "text": "前半段話", "avg_logprob": -0.2,
+          "words": [{"word": "前半段話", "start": 0.0, "end": 1.0}]},
+         {"start": 1.0 + gap, "end": 2.0 + gap, "text": "後半段話", "avg_logprob": -0.2,
+          "words": [{"word": "後半段話", "start": 1.0 + gap, "end": 2.0 + gap}]}]
+    out = align_texts_to_whisper(["前半段話後半段話"], w, dur=30.0)
+    assert (len(out) == 2) is split
+
+
+def test_sentence_without_any_anchor_is_not_stretched_across_silence():
+    # 中間那句和 Whisper 完全對不上，前後兩句相隔 100 秒：中間那句不可被內插拉成 100 秒長
+    w = [{"start": 0.0, "end": 3.0, "text": "今天天氣很好我們開始", "avg_logprob": -0.2,
+          "words": [{"word": "今天天氣很好我們開始", "start": 0.0, "end": 3.0}]},
+         {"start": 103.0, "end": 106.0, "text": "下課前最後一句話", "avg_logprob": -0.2,
+          "words": [{"word": "下課前最後一句話", "start": 103.0, "end": 106.0}]}]
+    out = align_texts_to_whisper(["今天天氣很好我們開始", "甲乙丙丁戊己庚辛", "下課前最後一句話"], w, dur=110.0)
+    mid = next(s for s in out if s["text"] == "甲乙丙丁戊己庚辛")
+    assert mid["end"] - mid["start"] <= 10.0
+
+
+def test_lines_from_squeezed_tail_never_have_zero_duration():
+    t = "我們今天要講的是梯度下降法與反向傳播演算法" * 16
+    out = align_texts_to_whisper([t], [{"start": 9.85, "end": 10.0, "text": t, "avg_logprob": -0.2,
+                                        "words": [{"word": t, "start": 9.85, "end": 10.0}]}], dur=10.0)
+    assert "".join(s["text"] for s in out) == t
+    assert all(s["end"] > s["start"] for s in out)
+    final = postprocess(out, "", "zh", log=lambda m: None)
+    assert all(s["end"] > s["start"] for s in final)
+
+
+@pytest.mark.parametrize("lang,toks", [
+    ("zh", ["HyperparameterOptimizationXX", "，", "這個參數很重要"]),
+    ("th", ["A" * 54 + "ก", "้", "า"]),
+])
+def test_fallback_never_starts_a_line_with_punctuation_or_combining_mark(lang, toks):
+    words = [{"word": x, "start": float(i), "end": float(i) + (0.0 if x in ("，", "้") else 1.0)} for i, x in enumerate(toks)]
+    out = split_by_pauses([{"start": 0.0, "end": 3.0, "text": "".join(toks), "words": words}], lang)
+    assert "".join(s["text"] for s in out) == "".join(toks)
+    assert not any(s["text"][:1] in ("，", "้") for s in out)
+
+
+def test_split_lines_have_no_leading_space_in_words():
+    text = " ".join(["learning"] * 30)
+    words = [{"word": tok, "start": i * 0.2, "end": i * 0.2 + 0.2} for i, tok in enumerate(align._TOKEN_RE.findall(text))]
+    out = split_by_pauses([{"start": 0.0, "end": len(words) * 0.2, "text": text, "words": words}], "en")
+    assert len(out) >= 2
+    assert all(not s["words"][0]["word"].startswith(" ") for s in out)

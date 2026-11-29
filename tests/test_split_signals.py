@@ -350,12 +350,13 @@ def test_fast_mode_never_cuts_inside_one_english_word_split_into_fragments():
 
 
 def test_fast_mode_hard_limit_does_not_cut_inside_english_fragments():
-    # 前面 26 字＋「Li」到達 28 字上限，下一塊「ve」是同一個英文單字的碎片：寧可這行多一點，也不切成「Li／ve」
-    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十" * 2 + "一二三四五六")]
-    words += [{"word": "Li", "start": 2.6, "end": 2.7}, {"word": "ve", "start": 2.7, "end": 2.8},
-              {"word": " Coding", "start": 2.8, "end": 3.2}, {"word": "很好", "start": 3.2, "end": 3.4}]
+    # 前面只有 10 字（不到 soft，不會提早斷），「Xxxxxxxxxxxxxxxxli」讓這行剛好到 28 字上限，
+    # 下一塊「ve」是同一個英文單字的碎片：寧可這行多一點，也不切成「…li／ve」
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate("一二三四五六七八九十")]
+    words += [{"word": "X" + "x" * 15 + "li", "start": 1.0, "end": 2.0}, {"word": "ve", "start": 2.0, "end": 2.1},
+              {"word": " Coding", "start": 2.1, "end": 2.5}, {"word": "很好", "start": 2.5, "end": 2.7}]
     out = [s["text"] for s in split_segment(_ww(words), "zh")]
-    assert not any(t.endswith("Li") for t in out) and not any(t.startswith("ve") for t in out), out
+    assert not any(t.endswith("li") for t in out) and not any(t.startswith("ve") for t in out), out
 
 
 def test_fast_mode_long_english_word_reaching_limit_mid_word_is_not_cut():
@@ -609,3 +610,56 @@ def test_fast_mode_letters_then_digits_reaching_limit_are_not_cut():
               {"word": "很好用", "start": 2.2, "end": 2.5}]
     out = [s["text"] for s in split_segment(_ww(words), "zh")]
     assert not any(x.endswith("R") for x in out), out
+
+
+
+# ---------- 第五輪審查：作者誤判為「等價」的條件，補上能區分的案例 ----------
+
+def test_cut_before_punctuation_is_not_a_candidate():
+    # 頓號前有 1 秒停頓：不可在頓號前切（切了之後頓號會掛到這行尾巴，把行撐過上限）
+    text = "あ" * 30 + "、" + "あ" * 29
+    out = split_by_pauses([_seg(text, pause_before={30: 1.0})], "ja")
+    _check(out, text)
+    assert all(len(s["text"]) <= 30 for s in out), [len(s["text"]) for s in out]
+
+
+def test_fast_mode_english_next_word_breaks_even_if_jieba_glues_it_to_chinese():
+    pytest.importorskip("jieba")
+    # jieba 把「阿Q」當成一個詞：下一個是英文時仍可在英文前提早斷，不讓行超過上限
+    head = "我們今天要來講魯迅的小說裡面那個很有名的的阿"
+    words = [{"word": c, "start": i * 0.1, "end": i * 0.1 + 0.1} for i, c in enumerate(head)]
+    words += [{"word": "QQQQQQQ", "start": 3.0, "end": 3.5}, {"word": "正傳", "start": 3.5, "end": 3.8}]
+    assert 16 <= len(head) < 28 and len(head) + 7 > 28
+    out = [s["text"] for s in split_segment(_ww(words), "zh")]
+    assert all(len(t) <= 28 for t in out), out
+
+
+def test_fast_mode_spaced_language_never_breaks_inside_hyphenated_word():
+    # 「state-of-」讓這行到 soft（42）以上，下一塊「the-art-…」接上去會超過 hard（84），但它和前一塊之間沒有空白，是同一個詞
+    words = [{"word": " " + "a" * 35, "start": 0.0, "end": 1.5}, {"word": " state-of-", "start": 1.5, "end": 1.6},
+             {"word": "the-art-approach-for-absolutely-everything-here", "start": 1.6, "end": 2.0},
+             {"word": " ok", "start": 2.0, "end": 2.1}]
+    out = [s["text"] for s in split_segment(_ww(words), "en")]
+    assert not any(t.endswith("state-of-") for t in out), out
+
+
+def test_fast_mode_negative_start_without_words_is_clamped():
+    out = split_segment({"start": -0.05, "end": -0.05, "text": "異常的負數時間", "words": []}, "zh")
+    assert out[0]["start"] >= 0.0 and out[0]["end"] > out[0]["start"]
+
+
+def test_fast_mode_zero_length_korean_lines_merge_with_space():
+    # 經由 split_segment（不是直接呼叫 _positive_durations）：韓文 0 秒行合併時要補空白
+    toks = [" 알고리즘을"] * 12 + [" 설명하고"] * 12
+    words = [{"word": t, "start": 1.0, "end": 1.0} for t in toks]
+    words[-1]["end"] = 1.01
+    out = split_segment({"start": 1.0, "end": 1.01, "text": "".join(toks).strip(), "words": words}, "ko")
+    assert "을설" not in "".join(s["text"] for s in out) and "을알" not in "".join(s["text"] for s in out)
+
+
+def test_first_word_straddling_silence_in_second_chunk_uses_offset():
+    w = [{"start": 0.0, "end": 1.0, "text": "경사", "avg_logprob": -0.2, "words": [{"word": "경사", "start": 0.0, "end": 1.0}]},
+         {"start": 20.0, "end": 21.0, "text": "하강법 설명", "avg_logprob": -0.2,
+          "words": [{"word": "하강법", "start": 20.0, "end": 20.5}, {"word": " 설명", "start": 20.5, "end": 21.0}]}]
+    out = align_texts_to_whisper(["경사하강법 설명"], w, dur=25.0, offset=360.0, lang="ko")
+    assert [s["text"] for s in out] == ["경사하강법 설명"] and out[0]["start"] >= 379.5

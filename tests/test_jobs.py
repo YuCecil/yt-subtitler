@@ -47,10 +47,11 @@ def test_cancel_while_waiting_for_gpu_returns_quickly(monkeypatch):
     assert jobs._gpu.acquire(timeout=5)  # 模擬另一部影片正在用 GPU
     try:
         threading.Thread(target=run, daemon=True).start()
-        for _ in range(50):
+        for _ in range(100):
             if jobs.status(VID)["stage"] == "等待其他影片轉錄完成":
                 break
             time.sleep(0.05)
+        assert jobs.status(VID)["stage"] == "等待其他影片轉錄完成", "沒有進入排隊等 GPU 的階段，測試前提不成立"
         jobs.cancel(VID)
         assert done.wait(3), "排隊中按取消，應在幾秒內結束，而不是等 GPU 釋放"
         assert jobs.status(VID)["state"] == "cancelled"

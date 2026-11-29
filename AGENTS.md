@@ -23,7 +23,9 @@ Chrome 擴充功能 (extension/)
    │          ① whisper-small-mlx 先跑全片（詞級時間軸、信心值）
    │          ② align.choose_chunk_ranges()：在約 180 秒附近「最大的詞間停頓」切段（不在詞中間硬切）
    │          ③ Qwen3-ASR-1.7B-bf16 逐段聽寫（逐段讀檔；context 只帶使用者手動術語；完成即釋放記憶體）
-   │          ④ server/align.py：Unicode 詞級錨點對齊 + 長靜音保護 + 段落內時間壓回邊界（不丟字）
+   │          ④ server/align.py：Unicode 詞級錨點對齊（保留每個字的 Whisper 實際時間）+ 句內長靜音拆句
+   │             + 段落內時間壓回邊界（不丟字）→ split_by_pauses() 依停頓／標點／jieba 詞界斷成字幕行
+   │             （高準確度模式的斷句在這裡完成，raw.json 存的已是斷好的行）
    │             → append_monotonic() 跨段落單調合併（不丟句）→ replace_music_spans() 音樂區段
    │          （不支援語種或未安裝 qwen3-asr-mlx 時自動降級 whisper-large-v3-mlx）
    ├─ 3. 後處理 (server/postprocess.py)
@@ -55,7 +57,7 @@ Chrome 擴充功能 (extension/)
 | `server/correct.py` | OpenAI 中文校對與 `merge_fix` 防護邏輯 | 含 `extract_known_terms()` 術語放行 |
 | `server/translate.py` | OpenAI 外語翻譯（先合併語意句再翻譯切回） | 支援雙語顯示 |
 | `server/updater.py` | `yt-dlp` 自動檢查更新與版本比對 | 需連網；啟動逾時 30s、手動逾時 180s |
-| `server/requirements.txt` | 執行期 Python 依賴 | 含 `mlx-whisper`、`qwen3-asr-mlx`、`soundfile` |
+| `server/requirements.txt` | 執行期 Python 依賴 | 含 `mlx-whisper`、`qwen3-asr-mlx`、`soundfile`、`jieba` |
 | `server/requirements-dev.txt` | 測試依賴（`pytest`） | `install.sh` 與 `./ytsub test` 均會自動安裝 |
 | `server/.env.example` | 環境變數範本 | `install.sh` 首次複製為 `server/.env` |
 | `extension/manifest.json` | Chrome MV3 擴充功能清單 | 宣告 `storage` 與 `http://127.0.0.1:8765/*` 權限 |
@@ -111,6 +113,16 @@ Chrome 擴充功能 (extension/)
    - `norm_chars()` 必須保留所有 Unicode 文數字元（`[\W_]+` 過濾），且僅在 `lang == "zh"` 時做簡轉繁，確保韓文、日文假名、泰文與歐洲語言正常對齊。
    - 下游 `postprocess.split_segment()` 直接讀取 `seg["words"]` 時間戳；凡調整 `seg["start"]` / `seg["end"]`（包含跨 chunk 邊界防重疊修正）都**必須同步重算 `words`**。
    - **不可丟句**：`_finalize_aligned()` 必須把句子壓回 `[offset, offset+dur]`，時間不夠時把放不下的句子文字併進前一句；跨段落合併一律用 `align.append_monotonic()`（只調時間、不刪句）。曾有版本用 `continue` 丟掉重疊句，導致段落開頭整句消失。
+   - **沒有標點的長句依停頓斷句**：Qwen3 在快速口語常整段不給標點（實測一部綜藝影片 42% 的句子沒有標點）。`split_qwen_text()` 只依標點切，**不可加回依字數硬切**（會切在詞中間，例如「防／禦」）。對齊時 `_token_words()` 保留每個字的 Whisper 實際時間；`split_by_pauses()` 再在 `[soft, hard]` 字數範圍內挑分數最高的切點，權重是 `split_by_pauses()` 上方的常數（`PAUSE_W`、`PUNCT_BONUS`、`WHISPER_SENT_BONUS`、`WHISPER_WORD_BONUS`、`MID_WORD_PENALTY`、`LENGTH_PENALTY`、`_MIN_PIECE`），只用一部影片調過。
+     - 分數＝停頓秒數×`PAUSE_W`＋標點＋Whisper 句首／詞首加分－切在 jieba 詞中間或兩個英文詞之間扣 `MID_WORD_PENALTY`－離目標行長 `(soft+hard)/2` 的距離×`LENGTH_PENALTY`。`PAUSE_W` 與 `MID_WORD_PENALTY` 都是 1.0，所以「停頓超過約 1 秒」才會壓過「不切在詞中間」。強弱順序（0.6 秒停頓 > 標點 > Whisper 句首 > 0.3 秒停頓 > 詞首）由 `tests/test_split_signals.py` 釘住。
+     - 硬性約束：每行不超過 `hard`；候選切點要讓這行至少 `soft` 字、剩下至少 `soft//2` 字（避免孤立短尾巴）；下一行不可以標點或泰文聲調等零長度詞元開頭；有空白分詞的語言只切在空白。沒有合格候選時退回「最後一個空白」，再退回「最後一個不超過 hard 的位置」。同分取前面。
+     - 不變量（測試必須守住）：文字一字不少、時間單調不重疊、每行不超過 `hard`（除非單一個詞本身就超過）。
+     - 改動權重後用真實影片比對「滿上限行數」與「切在詞中間」次數（repo 沒有校準腳本，要自己寫：對 jieba 斷詞結果數一行結尾不在詞界的次數）。
+   - **中文斷詞用 jieba**（`align.zh_word_starts()`）：先 `OpenCC("t2s")` 轉簡體再斷詞（jieba 詞典以簡體為主，繁體會把「綠不買紅」當一個詞），轉換後字數不同或 jieba 未安裝時退回只看停頓。jieba 0.42 載入時的 `SyntaxWarning` 已在 `_load_jieba()` 擋掉。
+   - **中英夾雜不切在兩個英文詞之間**：Qwen 會輸出「g t a」「all in」。`split_by_pauses()`（`_ascii_pair`）與 `postprocess.split_segment()`（`en_pair`）在中文／日文句裡都避免切在「英文 英文」之間。前者是扣分（停頓超過約 1 秒仍可能切開），後者是硬性不當斷點，但若再接下一個詞就會超過 `hard`，已達 `soft` 時會先斷行（避免一行撐到超過上限）；後者同時影響快速模式。
+   - `words` 裡的 `head` 欄位（1＝Whisper 詞首、2＝句首）會存進 `raw.json`，但只有 `split_by_pauses()` 讀它；`reprocess`／`postprocess` 不讀，存著只是供除錯。高準確度模式的 raw.json 存的是**已經斷好的行**，所以改 `split_by_pauses`／`align_texts_to_whisper`／`_token_words` 後按「重新整理」看不到效果，必須重新轉錄（會跑 GPU 與 Qwen）。舊版 raw.json 的 `words` 是均分時間，同樣必須重新轉錄。
+   - `_fit_words()` 保證同一句內詞與詞不重疊（每個詞的結束 ≤ 下一個詞的開始）；`split_by_pauses()` 切出的行若被擠成不到 0.3 秒（字的時間被壓在一起時），改依字數比例重新分配整句時間。
+   - **句內長靜音拆句**：同一句裡兩個錨點相隔超過 `LONG_GAP`（8 秒）時拆成不同句，每段只用自己的錨點算時間。以前是整句壓進錨點最多的一群，另一群的字會出現在錯的時間（例如 0～6 秒講的話顯示在 70 秒）。整群都沒有錨點又被內插拉得太長時，才壓回一般講話速度。`append_monotonic()` 調整時間時用 `_fit_words()` 保留真實詞時間，不換回均分。
    - **中文／日文字間空白**：Qwen3-ASR 偶爾輸出「進攻 型」「好 不 好」這種字間空白。`languages.squash_cjk_spaces()` 在 `split_qwen_text()`（新轉錄）與 `postprocess.split_segment()`（舊 raw 重新整理）兩處清除；中英之間的空白保留。不可拿掉，否則空白會留在字幕裡，還會被 `split_segment` 當成斷句點，切出「新 挑戰」這類碎片。
    - **不可在詞中間切段**：Qwen 的段落邊界由 `align.choose_chunk_ranges()` 依 Whisper 詞間停頓決定。固定每 180 秒硬切實測會把「梯度下降」切成「基／度想象」。
    - `_slice_whisper_window()` 若遇到原 `words` 非空但切片後全部落在視窗外的段落，必須跳過，不可留下 `words=[]` 導致整句全文被塞入邊界殘片。
@@ -210,7 +222,8 @@ server/.venv/bin/python -m pytest tests -p no:cacheprovider -q
 ```
 
 ### 修改後驗證檢查表
-- **修改 `server/` 邏輯**：先跑測試套件 → `./ytsub restart` → 若只改後處理可對既有影片打 `POST /reprocess` 快速驗證。
+- **修改 `server/` 邏輯**：先跑測試套件 → `./ytsub restart` → 只改 `postprocess.py` 時可對既有影片打 `POST /reprocess` 快速驗證；改 `align.py` 的對齊或斷句（`split_by_pauses` 等）時 `/reprocess` 看不到效果，必須用 `force` 重新轉錄（見 §4.6）。
+- **拉取新版程式碼後**：`requirements.txt` 有變（例如新增 `jieba`）時要重跑 `zsh ./install.sh` 或 `uv pip install -r server/requirements.txt --python server/.venv/bin/python`；`./ytsub restart` 不會安裝套件。缺 jieba 時中文斷句會退回只看停頓，伺服器 log 會印一行「無法載入 jieba」。
 - **修改 `server/.env`**：必須 `./ytsub restart` 才會重新載入。
 - **修改 `extension/`**：至 `chrome://extensions` 點擊「重新載入」→ 重新整理 YouTube 分頁。
 

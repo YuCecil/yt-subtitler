@@ -7,4 +7,5 @@ opencc-python-reimplemented==0.1.7
 openai==3.24.0
 pydantic==2.13.5
 pypinyin==0.55.0
+jieba==0.42.1  # 高準確度模式斷句：避免切在中文詞中間
 huggingface-hub==2.1.1

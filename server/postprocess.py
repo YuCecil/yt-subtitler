@@ -206,9 +206,16 @@ def split_segment(seg, lang="zh"):
         buf += w["word"]
         nxt = words[i + 1]["word"] if i + 1 < len(words) else ""
         n = len(buf.strip())
-        at_break = buf.rstrip()[-1:] in PUNCT or nxt.startswith(" ")
+        # 中文／日文句裡的空白只有在不是「英文 英文」之間時才算斷點（避免「all／in」「g／t a」）
+        x, y = buf.rstrip()[-1:], nxt.lstrip()[:1]
+        en_pair = not p.spaced and x.isascii() and x.isalnum() and y.isascii() and y.isalnum()
+        at_break = x in PUNCT or (nxt.startswith(" ") and not en_pair)
+        # 再接下一個詞就會超過單行上限（例如中文句裡接一個長英文詞）：已達 soft 就先在這裡斷，
+        # 不讓 en_pair 把行一路撐到超過 hard；下一個詞是標點時不斷（行首不放標點）
+        overflow = (nxt and n >= p.soft and len((buf + nxt).strip()) > p.hard and re.search(r"\w", nxt)
+                    and (not p.spaced or nxt.startswith(" ")))
         # 有空白分詞的語言只在詞界斷，避免把單字切開
-        if (n >= p.hard and (not p.spaced or at_break or not nxt)) or (n >= p.soft and at_break):
+        if (n >= p.hard and (not p.spaced or at_break or not nxt)) or (n >= p.soft and at_break) or overflow:
             flush(w["end"])
     if buf.strip():
         flush(words[-1]["end"])

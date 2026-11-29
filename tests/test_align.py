@@ -9,7 +9,10 @@ def test_split_qwen_text_preserves_taiwan_terms_and_english_words():
     joined = "".join(sents)
     assert "圖像生成" in joined and "影象" not in joined
     assert "Diffusion Model" in joined and "Autoencoder" in joined
-    assert all(len(s) <= 30 for s in sents)
+    # 沒有標點的長子句不在文字階段硬切，對齊後才依停頓斷句，最後每行不超過上限
+    aligned = align_texts_to_whisper(sents, [], dur=12.0)
+    assert "".join(a["text"] for a in aligned) == joined
+    assert all(len(a["text"]) <= 28 for a in aligned)
 
 
 def test_postprocess_s2tw_does_not_corrupt_image_term():

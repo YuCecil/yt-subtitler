@@ -84,6 +84,10 @@ def test_cancel_stops_pending_retry_requests(monkeypatch):
     with pytest.raises(Cancelled):
         translate.translate_segments(segs, "", prog, "en")
     go.set()
+    # 等執行緒池的工作執行緒全部結束（不靠固定 sleep：機器慢時固定等待會讓 B 還沒補翻就誤判通過）
     import time
-    time.sleep(0.3)
+    deadline = time.time() + 5
+    while any(t.name.startswith("ThreadPoolExecutor") and t.is_alive() for t in threading.enumerate()):
+        assert time.time() < deadline, "翻譯執行緒沒有結束"
+        time.sleep(0.02)
     assert calls.count("B") == 1, calls  # B 的補翻沒有送出

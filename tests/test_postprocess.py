@@ -143,3 +143,13 @@ def test_postprocess_empty_and_all_filtered():
     assert postprocess([], "", "zh", log=lambda m: None) == []
     raw = [seg(0, 0.4, "那"), seg(1, 1.4, "我"), seg(2, 2.4, "這邊")]
     assert postprocess(raw, "", "zh", log=lambda m: None) == []
+
+
+def test_chinese_split_does_not_break_between_english_words():
+    from align import make_words
+    from postprocess import split_segment
+    text = "我們老闆明明就不用當這個 all in 的玩家然後大家就一起去玩這個遊戲吧"
+    seg = {"start": 0.0, "end": 8.0, "text": text, "words": make_words(text, 0.0, 8.0)}
+    out = split_segment(seg, "zh")
+    for a, b in zip(out, out[1:]):
+        assert not (a["text"][-1:].isascii() and a["text"][-1:].isalnum() and b["text"][:1].isascii()), (a, b)

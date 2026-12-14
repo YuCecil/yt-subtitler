@@ -8,28 +8,56 @@
 - **聽不清楚的部分**：課堂播放的音樂標成「♪ 音樂 ♪」，雜音產生的亂碼自動過濾
 - **字幕管理**：拖曳位置、調字級、調時間偏移、Option+S 開關、下載 SRT 或逐字稿、刪除
 
-## 系統需求
+## 需要什麼
 
-- Apple Silicon（M1 以後）的 Mac
-- Google Chrome
-- [Homebrew](https://brew.sh)
-- 選用：OpenAI API key（AI 校正與翻譯需要；不設定也能產生字幕）
+- **Apple 晶片的 Mac**（M1、M2、M3、M4…）。不確定的話：左上角蘋果選單 →「關於這台 Mac」，看「晶片」那一欄寫的是不是 Apple M 開頭。Intel 的 Mac 和 Windows 不能用。
+- **Google Chrome**（沒有的話安裝過程會問你要不要一起裝）
+- **網路**，以及大約 10 GB 的空間（開發者工具、語音辨識模型等）
+- 選用：**OpenAI API key**。有的話 AI 會修正中文同音錯字、把外語翻成中文（自己付費，一小時的課約 NT$0.5）；沒有也能產生字幕
 
-## 安裝
+## 安裝（約 5～15 分鐘）
+
+### 第 1 步：打開「終端機」
+
+按 `Command + 空白鍵`，輸入「終端機」（或 Terminal），按 Enter。會出現一個可以打字的視窗。
+
+### 第 2 步：貼上這一行，按 Enter
 
 ```sh
-git clone <這個 repo> ~/yt-subtitler   # 或直接把資料夾複製到 ~/yt-subtitler
-cd ~/yt-subtitler
-./install.sh
+/bin/zsh -c "$(curl -fsSL https://raw.githubusercontent.com/YuCecil/yt-subtitler/main/setup.sh)"
 ```
 
-安裝程式會自動安裝 ffmpeg、deno、uv 與 Python 套件，詢問 API key，並可設定開機自動啟動伺服器。可以重複執行。
+接下來安裝程式會自己跑完，畫面會顯示目前在第幾步（共 5 步）。過程中可能會遇到：
 
-最後在 Chrome 載入擴充功能：
+| 畫面出現 | 怎麼做 |
+|---|---|
+| `Password:` | 輸入這台 Mac 的開機密碼，按 Enter。**打字時畫面不會顯示任何字，這是正常的** |
+| `Press RETURN/ENTER to continue` | 按一下 Enter |
+| 一段英文的 `Next steps` 說明 | 不用理它，安裝程式會自己繼續 |
+| 跳出視窗問要不要安裝「指令列開發者工具」 | 按「安裝」，等它跑完 |
+| 問要不要安裝 Chrome | 按 `y` |
+| 問 OpenAI API key | 有就貼上後按 Enter；沒有直接按 Enter 跳過（畫面不會顯示貼上的內容，這是正常的） |
+| 說要先安裝「指令列開發者工具」然後結束 | 在跳出的視窗按「安裝」，等它完成後，重新貼上同一行指令 |
+| macOS 通知「已新增背景項目」 | 正常，這是字幕助手的背景程式，開機會自動執行 |
 
-1. 網址列打開 `chrome://extensions`
-2. 右上角開啟「開發人員模式」
-3. 按「載入未封裝項目」，選 `~/yt-subtitler/extension`
+第一次安裝時，Homebrew（Mac 的工具安裝程式）和語音模型要下載比較久，請不要關掉視窗。
+
+### 第 3 步：把字幕助手加進 Chrome
+
+安裝完成時，Chrome 會自動打開「擴充功能」頁面（沒有的話，在 Chrome 網址列輸入 `chrome://extensions` 按 Enter）。
+
+1. 打開頁面**右上角**的「開發人員模式」開關
+2. 按**左上角**出現的「載入未封裝項目」
+3. 在跳出的選檔視窗按 `Command + Shift + G`，再按 `Command + V` 貼上（安裝程式已經把路徑複製好了），按 Enter。如果貼上的不是路徑，就自己輸入 `~/yt-subtitler/extension`
+4. 按右下角的「選取」
+
+### 確認裝好了
+
+打開任一部 YouTube 影片，播放器右下角會多一個「**字**」按鈕。點它，面板沒有顯示「連不到本機伺服器」就是成功了。
+
+### 更新到新版
+
+再貼一次第 2 步那一行指令就好，已經設定好的東西（例如 API key）會保留。
 
 ## 使用
 
@@ -50,6 +78,8 @@ cd ~/yt-subtitler
 | 重新校正／重新翻譯 | 只重跑 AI 步驟 | 數十秒 |
 
 ## 管理伺服器
+
+以下指令要先在終端機輸入 `cd ~/yt-subtitler` 進到資料夾。
 
 ```sh
 ./ytsub status          # 狀態、進行中的工作
@@ -80,12 +110,33 @@ cd ~/yt-subtitler
 
 | 狀況 | 處理 |
 |---|---|
-| 面板顯示「連不到本機伺服器」 | `./ytsub start`；常常忘記就 `./ytsub service on` |
-| 移動過資料夾後擴充功能載入失敗 | 到 `chrome://extensions` 移除後重新「載入未封裝項目」，並重跑 `./install.sh` |
+| 面板顯示「連不到本機伺服器」 | 終端機貼上 `~/yt-subtitler/ytsub start`；開機自動執行被關掉的話，用 `~/yt-subtitler/ytsub service on` 重新打開 |
+| 移動過資料夾後擴充功能載入失敗 | 建議不要移動 `~/yt-subtitler`。已經移動的話，到 `chrome://extensions` 移除後重新「載入未封裝項目」，並在新位置執行 `./install.sh` |
 | 某段字幕怪怪的 | 先按「重新整理」；還是不對就記下時間點回報 |
 | 轉錄時電腦很燙 | 正常，GPU 滿載；轉完就會降溫。一次只會轉一部，其他排隊 |
 | 私人／會員限定／直播中的影片 | 無法下載，面板會顯示原因 |
 | 突然所有影片都下載失敗 | YouTube 改版造成。伺服器每 3 天、以及下載失敗時會自動更新 yt-dlp 並重啟；也可以手動 `./ytsub update` |
+
+## 之後才想加 OpenAI API key
+
+在終端機貼上這一行，會用「文字編輯」打開設定檔：
+
+```sh
+open -e ~/yt-subtitler/server/.env
+```
+
+把 key 貼在 `OPENAI_API_KEY=` 後面（中間不要有空白），存檔，再貼上這一行讓設定生效：
+
+```sh
+~/yt-subtitler/ytsub restart
+```
+
+## 解除安裝
+
+1. Chrome 網址列輸入 `chrome://extensions`，在「字幕助手」按「移除」
+2. 終端機貼上 `~/yt-subtitler/ytsub service off`（停止背景程式、取消開機自動執行）
+3. 在 Finder 把家目錄裡的 `yt-subtitler` 資料夾丟到垃圾桶
+4. 語音模型存在 `~/.cache/huggingface`，安裝工具 uv 的檔案在 `~/.local/share/uv` 和 `~/.cache/uv`。如果沒有其他程式在用，也可以刪掉以釋放空間
 
 ## 架構
 

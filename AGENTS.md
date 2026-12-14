@@ -68,29 +68,35 @@ Chrome 擴充功能 (extension/)
 | `tests/` | `pytest` 回歸測試套件（項目數以 `./ytsub test` 輸出為準） | 變更邏輯必須補測試並全數通過 |
 | `start.sh` | 伺服器實際啟動入口（`ytsub` 與 LaunchAgent 呼叫） | 檢查 `updater.py --if-stale` 後 `exec` 啟動 |
 | `ytsub` | 伺服器管理 CLI（**zsh 腳本**） | `start / stop / restart / status / logs / update / service / test` |
-| `install.sh` | Apple Silicon Mac 一鍵安裝腳本（**zsh 腳本**） | 檢查 `arm64`、裝 `ffmpeg/deno/uv` 與 `.venv` |
+| `setup.sh` | 給使用者的一行安裝／更新入口（**zsh 腳本**，README 的 `/bin/zsh -c "$(curl …/main/setup.sh)"`） | 裝 Homebrew（沒有時）→ 檢查指令列工具與 Chrome → clone／`git pull` 到 `~/yt-subtitler` → `exec install.sh`；`YTS_BRANCH`／`YTS_DIR`／`YTS_REPO` 供測試 |
+| `install.sh` | 安裝本體（**zsh 腳本**，由 `setup.sh` 呼叫，也可直接執行） | 裝 `ffmpeg/deno/uv`（Homebrew 不可寫入時 uv 改用官方安裝程式）、`.venv`、詢問 key、下載 turbo 模型、`ytsub service on`、複製擴充功能路徑並打開 `chrome://extensions` |
 
 ---
 
 ## 3. 新接手必讀：環境與實作陷阱
 
-任何模型或開發者第一次操作本專案，務必留意以下 6 點：
+任何模型或開發者第一次操作本專案，務必留意以下 7 點：
 
 1. **`server/` 沒有 `__init__.py`（裸匯入架構）**：
    - `server/*.py` 均使用同層裸匯入（例如 `import asr`、`from config import ...`）。
    - **不可**在根目錄執行 `python -m server.server`；手動執行或寫一次性驗證腳本時，必須先 `cd server` 或設 `PYTHONPATH=server`（`tests/conftest.py` 與 `start.sh` 皆採此方式）。
-2. **`ytsub`、`install.sh`、`start.sh` 為 `#!/bin/zsh` 專屬腳本**：
+2. **`ytsub`、`setup.sh`、`install.sh`、`start.sh` 為 `#!/bin/zsh` 專屬腳本**：
    - 使用了 zsh 專屬語法（如 `${0:A:h}`、`read -rs`、`read -q`），**不可用 `bash` 或 `sh` 執行**，請直接執行 `./ytsub ...` 或 `zsh ./install.sh`。
 3. **歷史保留簽名不可擅自重接**：
    - `prompts.build_prompt(info, user_prompt, lang)` 的 `info` 參數與 `languages.Profile.course` 欄位為刻意保留不使用，**禁止為了「看起來沒用到」就把 `info["title"]` / `description` 重新接回 ASR prompt**（會違反第 4 節原則 #2）。
 4. **`127.0.0.1:8765` 硬編碼於 5 個檔案**：
-   - 若要變更 Port，必須同步修改：`server/config.py`、`extension/manifest.json`、`extension/background.js`、`extension/popup.js`、`extension/manager.js`（及 `ytsub` 的 `URL` 變數）。
+   - 若要變更 Port，必須同步修改：`server/config.py`、`extension/manifest.json`、`extension/background.js`、`extension/popup.js`、`extension/manager.js`（及 `ytsub` 的 `URL` 變數；`setup.sh`、`install.sh` 開頭也用它檢查 `/health` 的 `busy`）。
 5. **自動化測試覆蓋邊界**：
    - 純邏輯模組（`align`、`postprocess`、`correct`、`translate`、`prompts`）有完整單元測試。
    - `asr.transcribe_qwen3_aligned()` 以假模型做流程測試（`tests/test_asr_pipeline.py`：跨段落不丟句、停頓處切段、context 轉送、取消時釋放模型）；`jobs.py` 的取消／錯誤訊息（`tests/test_jobs.py`）與 `server.py` 的來源檢查（`tests/test_server.py`）也有測試。
    - 真實模型品質、`media.py` 與 `extension/` 沒有自動化測試，修改後務必以本機伺服器或端對端腳本實測驗證。
    - 會匯入 `asr`／`jobs`／`server`（因而匯入 `mlx`）的測試檔列在 `tests/conftest.py` 的 `MLX_TESTS`：conftest 先在子行程探測 mlx，不能用就整檔不收集。**不可改回只在檔內 try/except**：無 Metal 時同一行程第二次匯入 mlx 會 SIGABRT，整個 pytest 崩潰（exit 134）。新增會匯入 mlx 的測試檔時，記得加進 `MLX_TESTS`。
-6. **一般開發任務 vs 本地 `.agents/skills/`**：
+6. **修改安裝流程（`setup.sh`、`install.sh`）**：
+   - 對象是不熟電腦的人，只貼一行指令。`setup.sh` 整份包在 `main()`、最後一行才呼叫（下載到一半斷線時不會執行半截腳本）；任何失敗都用 `die` 說明原因與下一步，不可讓 `set -e` 無訊息中止。
+   - 背景程式（`ytsub service on`）啟動失敗也要繼續走到最後的 Chrome 步驟；有影片正在轉錄（`/health` 的 `busy` 非空）時，在 `git pull` 與 `uv pip install` 之前就停止。
+   - **不可在開發機上直接跑 `install.sh` 或 `ytsub service on|stop` 測試**：`ytsub` 的 `do_stop` 會 `pkill` 任何 `.venv/bin/python server.py`，並用同一個 LaunchAgent 名稱，會停掉正在使用的伺服器。要用空的 `HOME`、`env -i` 清掉環境變數、把 `ytsub`／`open`／`pbcopy`／`brew` 換成只記錄的替身，並以 `YTS_REPO=file://…` 指向含修改的暫存 clone 模擬全新電腦。
+   - README「安裝」章節的畫面文字與表格要跟腳本實際輸出一致，改一邊就要改另一邊。
+7. **一般開發任務 vs 本地 `.agents/skills/`**：
    - 本機開發環境可能存在已被 `.gitignore` 排除的 `.agents/skills/`（如個人轉字幕工作流技能），該類技能有其獨立規範；進行本專案程式碼開發與維護時，以本 `AGENTS.md` 為準。
 
 ---

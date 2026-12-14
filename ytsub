@@ -117,7 +117,8 @@ case ${1:-status} in
     case ${2:-} in
       on)
         guard_busy ${3:-}
-        up && do_stop
+        # 已登記但沒在跑時也要先退掉，否則 launchctl bootstrap 會失敗
+        if up || service_loaded; then do_stop; fi
         write_plist
         launchctl bootstrap gui/$UID $PLIST
         wait_up && echo "已開啟開機自動啟動，伺服器也已經在背景執行"
@@ -136,7 +137,7 @@ case ${1:-status} in
     cd $ROOT
     if ! $PY -m pytest --version >/dev/null 2>&1; then
       echo "尚未安裝 pytest，正在安裝測試套件…"
-      uv pip install --quiet --python $PY -r $ROOT/server/requirements-dev.txt || exit 1
+      ${commands[uv]:-$HOME/.local/bin/uv} pip install --quiet --python $PY -r $ROOT/server/requirements-dev.txt || exit 1
     fi
     $PY -m pytest tests -q
     ;;
